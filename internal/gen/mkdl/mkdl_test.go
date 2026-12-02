@@ -5,7 +5,9 @@
 package mkdl
 
 import (
+	"bytes"
 	"errors"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -136,5 +138,65 @@ func TestGeneratedFilesAreCurrent(t *testing.T) {
 			t.Fatalf("compare generated %s: %v\n%s", path, err, output)
 		}
 		t.Errorf("generated %s is out of date; run go run ./cmd/generate-dl-packages from internal/gen:\n%s", path, output)
+	}
+}
+
+func TestVendorScriptPackages(t *testing.T) {
+	repoRoot, err := filepath.Abs(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const module = "github.com/microsoft/go-dl"
+	const wrapper = "latest/msgo1.24"
+	for _, tt := range []struct {
+		name, toolSuffix, wantScript string
+	}{
+		{name: "Go wrapper"},
+		{name: "shell only", toolSuffix: "/sh", wantScript: "sh/msgo1.24.sh"},
+		{name: "PowerShell only", toolSuffix: "/ps1", wantScript: "ps1/msgo1.24.ps1"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			run := func(args ...string) []byte {
+				t.Helper()
+				cmd := exec.Command("go", args...)
+				cmd.Dir = dir
+				cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=", "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off")
+				output, err := cmd.CombinedOutput()
+				if err != nil {
+					t.Fatalf("go %v: %v\n%s", args, err, output)
+				}
+				return output
+			}
+			run("mod", "init", "example.test/bootstrap")
+			run("mod", "edit", "-require", module+"@v0.0.0", "-replace", module+"="+repoRoot,
+				"-tool", module+"/"+wrapper+tt.toolSuffix)
+			run("mod", "tidy")
+			run("mod", "vendor")
+
+			vendor := filepath.Join(dir, "vendor", module)
+			for _, name := range []string{"sh/msgo1.24.sh", "ps1/msgo1.24.ps1"} {
+				path := filepath.Join(vendor, wrapper, name)
+				if _, err := os.Stat(path); name == tt.wantScript && err != nil {
+					t.Errorf("selected script was not vendored: %v", err)
+				} else if name != tt.wantScript && !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("expected unselected script %s to be absent, got %v", name, err)
+				}
+			}
+			if tt.wantScript != "" {
+				if _, err := os.Stat(filepath.Join(vendor, "internal", "version")); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("script package should not pull in the Go wrapper implementation, got %v", err)
+				}
+				want, err := os.ReadFile(filepath.Join(vendor, wrapper, tt.wantScript))
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := run("tool", module+"/"+wrapper+tt.toolSuffix)
+				if !bytes.Equal(got, want) {
+					t.Errorf("go tool output does not match %s byte for byte", tt.wantScript)
+				}
+			}
+		})
 	}
 }

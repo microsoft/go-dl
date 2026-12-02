@@ -3,6 +3,13 @@
 
 # Mark automatically updated files as generated.
 internal/gen/db/go*/*.assets.json linguist-generated=true
+
 latest/**/main.go linguist-generated=true
+latest/**/sh/*.sh linguist-generated=true
+latest/**/ps1/*.ps1 linguist-generated=true
+
 static/**/main.go linguist-generated=true
+static/**/sh/*.sh linguist-generated=true
+static/**/ps1/*.ps1 linguist-generated=true
+
 VERSIONS.md linguist-generated=true

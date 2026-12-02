@@ -2,14 +2,19 @@
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/microsoft/go-dl.svg)](https://pkg.go.dev/github.com/microsoft/go-dl)
 
-Use this project to install and run a specific version of the [Microsoft build of Go](https://github.com/microsoft/go) alongside an existing Go installation.
+Use this project to install and run a specific version of the [Microsoft build of Go](https://github.com/microsoft/go).
+
+- [Install using Go](#install-using-go) to use a Go wrapper.
+- [Install without Go](#install-without-go) to run a shell or PowerShell script on a machine without Go.
+
+## Install using Go
+
+The wrapper works best when you have an existing Go installation, and want a newer one or multiple versions.
+A wrapper is a Go program that downloads and runs the selected Microsoft build of Go.
 It follows the wrapper and installation model established by [golang.org/dl](https://pkg.go.dev/golang.org/dl), using release metadata and downloads for the Microsoft build of Go.
 
-## Install
-
-You need an existing Go installation to install this wrapper.
-The wrapper then downloads and runs the selected Microsoft build of Go.
-The directory where `go install` places executables must be on your `PATH`; check your Go environment's `GOBIN` and `GOPATH` settings if the wrapper command is not found.
+The directory where `go install` places executables must be on your `PATH`.
+Check your Go environment's `GOBIN` and `GOPATH` settings if the wrapper command is not found.
 
 Most users should install `msgo`, which follows the current Go release series:
 
@@ -24,6 +29,67 @@ Use the installed wrapper as you would use the regular `go` command:
 msgo version
 msgo test ./...
 ```
+
+## Install without Go
+
+Each wrapper has two optional script packages: `/sh` for shell and `/ps1` for PowerShell.
+You need Go to vendor or update the scripts, but not to run them once they're checked in.
+
+- For Linux and macOS: a POSIX-compliant shell script, compatible with `sh`, `bash`, and similar shells. Dependencies:
+    - `curl`
+    - `tar` with gzip support
+    - Either `sha256sum` or `shasum`
+    - Other system utilities: `uname`, `mkdir`, `mktemp`, `touch`, `mv`, and `rm`
+- For Windows, Linux, and macOS: a PowerShell script. Dependencies:
+    - Windows: Windows PowerShell or PowerShell 7; no external archive tool is required.
+    - Linux and macOS: PowerShell 7 and `tar` with gzip support.
+
+We recommend using `go mod vendor` to acquire the scripts and keep them up to date in your repository.
+Select either script package or both.
+For example, to get both `sh` (shell) and `ps1` (PowerShell) scripts for `msgo`:
+
+```console
+go get -tool github.com/microsoft/go-dl/latest/msgo/sh@latest
+go get -tool github.com/microsoft/go-dl/latest/msgo/ps1@latest
+go mod vendor
+```
+
+Then, use the scripts as you would use a wrapper.
+The `download` command verifies and installs the pinned toolset, then prints the absolute path to the `go` binary.
+
+```sh
+sh vendor/github.com/microsoft/go-dl/latest/msgo/sh/msgo.sh download
+sh vendor/github.com/microsoft/go-dl/latest/msgo/sh/msgo.sh version
+```
+
+From a Windows PowerShell or PowerShell 7 session:
+
+```powershell
+./vendor/github.com/microsoft/go-dl/latest/msgo/ps1/msgo.ps1 download
+./vendor/github.com/microsoft/go-dl/latest/msgo/ps1/msgo.ps1 version
+```
+
+Commit the vendor directory.
+This allows you to use the scripts on machines without Go, such as CI/CD runners.
+
+> [!TIP]
+> If you run these commands by hand often, copy the [example launchers](./doc/script-launchers) next to your `vendor` directory so you don't have to type the full path each time.
+>
+> If you only call the scripts from CI/CD, you can put the full path in the workflow and skip the launchers.
+
+> [!NOTE]
+> When Dependabot is configured for Go modules, its update pull requests for `github.com/microsoft/go-dl` include regenerated copies of the scripts you've vendored.
+> All you have to do is merge the pull request to adopt the new pinned Microsoft build of Go version.
+
+> [!TIP]
+> If you don't vendor your main Go module, you can keep the bootstrap scripts in a separate module, such as `eng/bootstrap`.
+> Run `go mod vendor` there to vendor the scripts without vendoring your application's dependencies.
+
+After bootstrapping Go with a script, you can use the installed `go` binary to [install Go wrappers](#install-using-go) for other versions.
+
+## What version should I use?
+
+Most people should use `msgo`, which installs the latest version of the latest major version of the Microsoft build of Go.
 
 You may want to use an alternative package path depending on your scenario.
 See [What version should I use?](https://github.com/microsoft/go/blob/microsoft/main/eng/doc/MigrationGuide.md#what-version-should-i-use) for help choosing.
