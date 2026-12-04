@@ -5,10 +5,12 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -18,6 +20,8 @@ func TestCalculateOutputs(t *testing.T) {
 		{Dir: "internal/integration"},
 		{Dir: "internal/version"},
 		{Dir: "latest/msgo"},
+		{Dir: "latest/msgo/sh"},
+		{Dir: "latest/msgo/ps1"},
 		{Dir: "latest/msgo-previous"},
 		{Dir: "latest/msgo1.27"},
 		{Dir: "static/msgo1.27.1-2"},
@@ -62,6 +66,14 @@ func TestCalculateOutputs(t *testing.T) {
 			wantLive:     []string{},
 		},
 		{
+			name: "script emitters",
+			changedFiles: []string{
+				"latest/msgo/sh/main.go",
+				"latest/msgo/ps1/msgo.ps1",
+			},
+			wantLive: []string{},
+		},
+		{
 			name:         "workflow",
 			changedFiles: []string{".github/workflows/ci.yml"},
 			wantLive:     []string{},
@@ -79,6 +91,44 @@ func TestCalculateOutputs(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestChangedLivePackagesLimitsBulkChanges(t *testing.T) {
+	const old = "static/msgo1.8.0-1"
+	const extra = "static/msgo1.10.0-1"
+	packages := []packageInfo{
+		{Dir: old},
+		{Dir: extra},
+		{Dir: "latest/msgo"},
+		{Dir: "latest/msgo-previous"},
+		{Dir: "latest/msgo1.11"},
+		{Dir: "static/msgo1.12.0-1"},
+		{Dir: "latest/msgo/sh"},
+	}
+	changed := []string{old + "/main.go", "latest/msgo/main.go", "latest/msgo/sh/main.go"}
+	wantRecent := []string{"./latest/msgo"}
+	for revision := 1; revision <= liveTests.bulkThreshold-2; revision++ {
+		dir := fmt.Sprintf("static/msgo1.9.0-%d", revision)
+		packages = append(packages, packageInfo{Dir: dir})
+		changed = append(changed, dir+"/main.go")
+		wantRecent = append(wantRecent, "./"+dir)
+	}
+
+	t.Run("at the threshold plus an emitter", func(t *testing.T) {
+		want := append([]string{"./" + old}, wantRecent...)
+		sort.Strings(want)
+		if got := changedLivePackages(changed, packages); !reflect.DeepEqual(got, want) {
+			t.Errorf("live packages = %q, want %q", got, want)
+		}
+	})
+	t.Run("above the threshold plus a shared change", func(t *testing.T) {
+		files := append(changed, extra+"/main.go", "internal/version/version.go")
+		want := append([]string{"./" + extra, "./latest/msgo-previous"}, wantRecent...)
+		sort.Strings(want)
+		if got := changedLivePackages(files, packages); !reflect.DeepEqual(got, want) {
+			t.Errorf("live packages = %q, want %q", got, want)
+		}
+	})
 }
 
 func TestGitDiffNamesDisablesRenameDetection(t *testing.T) {

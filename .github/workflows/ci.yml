@@ -76,7 +76,8 @@ jobs:
       - name: Test
         run: go test ./...
 
-  # Each directly changed wrapper runs in an isolated job at both Go versions.
+  # Test directly changed Go downloaders in isolation at both Go versions, excluding script emitters.
+  # When more than 64 downloaders change, keep only the four newest published release series and changed floating aliases.
   # Changes to code used by every wrapper test latest/msgo and latest/msgo-previous.
   test-live:
     # No custom name: this job must be skippable. See https://github.com/orgs/community/discussions/101546
