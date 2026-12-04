@@ -7,10 +7,8 @@ package mkdl
 import (
 	"bytes"
 	"embed"
-	"encoding/base64"
 	"fmt"
 	"go/format"
-	"math/big"
 	"os"
 	"path/filepath"
 	"strings"
@@ -42,20 +40,16 @@ var scriptTemplates = template.Must(
 	))
 
 func generateScripts(pkgDir string, data packageTemplateData) error {
-	armor, key, err := version.MicrosoftSigningKey()
+	armor, _, err := version.MicrosoftSigningKey()
 	if err != nil {
 		return err
 	}
 	scriptData := struct {
 		packageTemplateData
-		KeyArmor    string
-		KeyModulus  string
-		KeyExponent string
+		KeyArmor string
 	}{
 		packageTemplateData: data,
 		KeyArmor:            strings.TrimSpace(armor),
-		KeyModulus:          base64.StdEncoding.EncodeToString(key.N.Bytes()),
-		KeyExponent:         base64.StdEncoding.EncodeToString(big.NewInt(int64(key.E)).Bytes()),
 	}
 	for _, extension := range []string{"sh", "ps1"} {
 		name := data.Command + "." + extension

@@ -8,6 +8,76 @@ $ErrorActionPreference = 'Stop'
 $commandName = 'msgo1.23.10-1'
 $version = 'msgo1.23.10-1'
 
+# ConvertFrom-OpenPGPArmor decodes the packet bytes from the expected armor block.
+# The optional CRC can detect accidental corruption but does not authenticate the packet.
+function ConvertFrom-OpenPGPArmor([string] $armor, [string] $label) {
+    $armorPattern = @'
+(?x)
+\A -----BEGIN[ ]PGP[ ](?<label> SIGNATURE | PUBLIC[ ]KEY[ ]BLOCK )----- \r?\n
+(?: [^:\r\n]+ : [^\r\n]* \r?\n )*          # Optional headers, such as Version:
+\r?\n                                     # Blank line separates headers from payload
+(?<body> (?: [A-Za-z0-9+/]+ ={0,2} \r?\n )+ )
+(?: = [A-Za-z0-9+/]{4} \r?\n )?            # Optional CRC; not part of the payload
+-----END[ ]PGP[ ]\k<label>----- \z
+'@
+    if ($armor.Trim() -cnotmatch $armorPattern -or $Matches['label'] -cne $label) {
+        throw "Invalid OpenPGP armor: expected $label"
+    }
+    return ,([Convert]::FromBase64String($Matches['body']))
+}
+
+# Read-MicrosoftSigningKey extracts the RSA parameters from the embedded
+# OpenPGP key. The armor below is copied from microsoft-managed-lang-compiler.asc.
+function Read-MicrosoftSigningKey {
+    $armor = @'
+-----BEGIN PGP PUBLIC KEY BLOCK-----
+Version: BSN Pgp v1.1.0.0
+
+mQENBGBt3ocBCAC0eCjRdhrHwMGh4pxw/JFulp+QcqymS9eYr7leZutRB9CpjW4O
+lXUzHzr8nIKoTbgNiak5Ws80LYvoPHwUjKqVypeRqG1vHoWzwy1t5U6imtcCspLK
+nbqkx2JFG6zcG5Dve4Kp1VeiJBQ+SwVaZfwEFFPDeCFqg2MptC7xIka2WqSTXZyL
+3PY/hNKXVeBJEg/et31FLZxWVr4/AJszu+aqhNqVMsqM8ldQF4QwVmoJQjCS/+Uy
+Nw8Dt/THbaFQvn5Tnio3Yjc+7wiKhcE1JQAi5Cj/lTFQHLGTCm21c1fJ5HTI+pTt
+O+HwJg4Wj3DEn7o+5VXj5JBtPmDxU0U6cR3vABEBAAG0QE1hbmFnZWQgTGFuZ3Vh
+Z2VzIENvbXBpbGVyIERldiBUZWFtIDxtbGFuZ2NvbXBkZXZAbWljcm9zb2Z0LmNv
+bT6JATgEEwEIACIFAmBt3ocCGwMGCwkIBwMCBhUIAgkKCwQWAgMBAh4BAheAAAoJ
+EIEQBTR7jnMsdlQH/1XJO01wECeC1AMIQhNJueb5hBv+7AfSeKF36uQuX9rx5Lxp
+hBgb9x3iEK5CE+xDtLmXx2yJZJIUtLbqxXhAa0Ph1dyLXRKAbVgv3dPlsAzPusMu
+GjTyGeHNAVwodyTp3pggxzWtjoBGnVxpCNpqVDlepzoyBAfP51dd0oQ2JBfaBpNP
+ft04A69W8eS/6pwFvUL5g5zPvczsBJmqMmSiDrNKeSa68/2k9ey1DlbhfA3FPPUx
+13xCFv9pwieHHSyunbTbLzPnfRVdSlA16W7WT9aeF46R4/QyHc4AeU1p8HJtlDPz
+jy3zx0Vd4u+rvgekEhHI7zFyHIdwHWD3UoV9Flk=
+=EZkZ
+-----END PGP PUBLIC KEY BLOCK-----
+'@
+    $packets = ConvertFrom-OpenPGPArmor $armor 'PUBLIC KEY BLOCK'
+    # 0x99 identifies an old-format public-key packet with a two-byte body length.
+    # The V4 RSA body starts with the version, creation time, and RSA algorithm ID.
+    if ($packets.Length -lt 9 -or $packets[0] -ne 0x99 -or $packets[3] -ne 4 -or $packets[8] -ne 1) {
+        throw 'Expected an old-format V4 RSA OpenPGP public key'
+    }
+    $keyEnd = 3 + $packets[1] * 256 + $packets[2]
+    if ($keyEnd -gt $packets.Length -or $keyEnd -lt 11) {
+        throw 'Invalid OpenPGP public key packet length'
+    }
+
+    # The RSA modulus and exponent each start with a two-byte bit count.
+    # Subsequent user ID and self-signature packets are not used to select the key.
+    $modulusSize = [int][Math]::Ceiling(($packets[9] * 256 + $packets[10]) / 8.0)
+    $exponentOffset = 11 + $modulusSize
+    if ($modulusSize -ne 256 -or $exponentOffset + 2 -gt $keyEnd) {
+        throw 'Invalid OpenPGP RSA modulus'
+    }
+    $exponentSize = [int][Math]::Ceiling(($packets[$exponentOffset] * 256 + $packets[$exponentOffset + 1]) / 8.0)
+    if ($exponentSize -lt 1 -or $exponentSize -gt 3 -or $exponentOffset + 2 + $exponentSize -ne $keyEnd) {
+        throw 'Invalid OpenPGP RSA exponent'
+    }
+    $key = [System.Security.Cryptography.RSAParameters]::new()
+    $key.Modulus = $packets[11..($exponentOffset - 1)]
+    $key.Exponent = $packets[($exponentOffset + 2)..($keyEnd - 1)]
+    return $key
+}
+
 # Read-OpenPGPSignature extracts the RSA signature, the bytes to append to
 # the archive when hashing, and the packet's two-byte hash prefix.
 # Microsoft releases use a single old-format V4 binary-document RSA/SHA-256
@@ -20,22 +90,7 @@ function Read-OpenPGPSignature([string] $signaturePath, [int] $signatureSize) {
     }
     $sig = [IO.File]::ReadAllBytes($signaturePath)
     if ($sig.Length -gt 0 -and $sig[0] -eq 45) {
-        # ASCII armor can include a CRC to detect accidental corruption.
-        # The CRC does not authenticate the packet; only signature verification does.
-        $armor = [Text.Encoding]::ASCII.GetString($sig).Trim()
-        $armorPattern = @'
-(?x)
-\A -----BEGIN[ ]PGP[ ]SIGNATURE----- \r?\n
-(?: [^:\r\n]+ : [^\r\n]* \r?\n )*          # Optional headers, such as Version:
-\r?\n                                     # Blank line separates headers from payload
-(?<body> (?: [A-Za-z0-9+/]+ ={0,2} \r?\n )+ )
-(?: = [A-Za-z0-9+/]{4} \r?\n )?            # Optional CRC; not part of the payload
------END[ ]PGP[ ]SIGNATURE----- \z
-'@
-        if ($armor -cnotmatch $armorPattern) {
-            throw 'Invalid OpenPGP signature armor'
-        }
-        $sig = [Convert]::FromBase64String($Matches['body'])
+        $sig = ConvertFrom-OpenPGPArmor ([Text.Encoding]::ASCII.GetString($sig)) 'SIGNATURE'
     }
     if ($sig.Length -lt 13) {
         throw 'Truncated OpenPGP signature packet'
@@ -95,9 +150,7 @@ function Read-OpenPGPSignature([string] $signaturePath, [int] $signatureSize) {
 # the pinned Microsoft public key and throws if verification fails.
 # It uses .NET to compute the SHA-256 digest and verify the RSA signature.
 function Assert-OpenPGPSignature([string] $archive, [string] $signaturePath) {
-    $key = [System.Security.Cryptography.RSAParameters]::new()
-    $key.Modulus = [Convert]::FromBase64String('tHgo0XYax8DBoeKccPyRbpafkHKspkvXmK+5XmbrUQfQqY1uDpV1Mx86/JyCqE24DYmpOVrPNC2L6Dx8FIyqlcqXkahtbx6Fs8MtbeVOoprXArKSyp26pMdiRRus3BuQ73uCqdVXoiQUPksFWmX8BBRTw3ghaoNjKbQu8SJGtlqkk12ci9z2P4TSl1XgSRIP3rd9RS2cVla+PwCbM7vmqoTalTLKjPJXUBeEMFZqCUIwkv/lMjcPA7f0x22hUL5+U54qN2I3Pu8IioXBNSUAIuQo/5UxUByxkwpttXNXyeR0yPqU7Tvh8CYOFo9wxJ+6PuVV4+SQbT5g8VNFOnEd7w==')
-    $key.Exponent = [Convert]::FromBase64String('AQAB')
+    $key = Read-MicrosoftSigningKey
     $packet = Read-OpenPGPSignature $signaturePath $key.Modulus.Length
 
     $hash = [System.Security.Cryptography.SHA256]::Create()

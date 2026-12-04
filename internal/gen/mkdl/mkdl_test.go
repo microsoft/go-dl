@@ -190,6 +190,18 @@ func TestVendorScriptPackages(t *testing.T) {
 				if _, err := os.Stat(filepath.Join(vendor, "internal", "version")); !errors.Is(err, os.ErrNotExist) {
 					t.Errorf("script package should not pull in the Go wrapper implementation, got %v", err)
 				}
+				sourceKey, err := os.ReadFile(filepath.Join(repoRoot, "internal", "version", "microsoft-managed-lang-compiler.asc"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				script, err := os.ReadFile(filepath.Join(vendor, wrapper, tt.wantScript))
+				if err != nil {
+					t.Fatal(err)
+				}
+				armor := strings.TrimSpace(strings.ReplaceAll(string(sourceKey), "\r\n", "\n"))
+				if !strings.Contains(string(script), armor) {
+					t.Error("vendored script does not contain the original Microsoft OpenPGP key")
+				}
 				tool := module + "/" + wrapper + tt.toolSuffix
 				if got := run("tool", tool); len(got) != 0 {
 					t.Errorf("go tool %s should produce no output, got %q", tool, got)
