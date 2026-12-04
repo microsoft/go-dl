@@ -20,7 +20,8 @@ The newest version in each Go release series produces its corresponding `latest/
 The two highest release series produce `latest/msgo` and `latest/msgo-previous`.
 
 Each wrapper also gets self-contained scripts generated from the same archive metadata in separate `sh` and `ps1` packages.
-Each script package has a Go command that embeds and prints only its own script, and can be selected independently for vendoring.
+Each script package can be selected independently for vendoring.
+Its Go command embeds the script for vendoring, does nothing when run without arguments, and rejects any arguments.
 
 ## Scraping published manifests
 

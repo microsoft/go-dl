@@ -4,7 +4,7 @@
 
 // {{generatedNotice}}
 
-// This command writes {{.}} to standard output.
+// This command embeds {{.}} for vendoring and accepts no arguments.
 package main
 
 import (
@@ -17,8 +17,8 @@ import (
 var script []byte
 
 func main() {
-	if _, err := os.Stdout.Write(script); err != nil {
-		fmt.Fprintf(os.Stderr, "write {{.}}: %v\n", err)
-		os.Exit(1)
+	if len(os.Args) > 1 {
+		fmt.Fprintln(os.Stderr, "this command does not accept arguments; run the vendored {{.}} script directly")
+		os.Exit(2)
 	}
 }

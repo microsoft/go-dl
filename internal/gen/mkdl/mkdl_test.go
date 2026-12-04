@@ -5,7 +5,6 @@
 package mkdl
 
 import (
-	"bytes"
 	"errors"
 	"os"
 	"os/exec"
@@ -158,12 +157,15 @@ func TestVendorScriptPackages(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
-			run := func(args ...string) []byte {
-				t.Helper()
+			command := func(args ...string) *exec.Cmd {
 				cmd := exec.Command("go", args...)
 				cmd.Dir = dir
 				cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=", "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off")
-				output, err := cmd.CombinedOutput()
+				return cmd
+			}
+			run := func(args ...string) []byte {
+				t.Helper()
+				output, err := command(args...).CombinedOutput()
 				if err != nil {
 					t.Fatalf("go %v: %v\n%s", args, err, output)
 				}
@@ -188,13 +190,14 @@ func TestVendorScriptPackages(t *testing.T) {
 				if _, err := os.Stat(filepath.Join(vendor, "internal", "version")); !errors.Is(err, os.ErrNotExist) {
 					t.Errorf("script package should not pull in the Go wrapper implementation, got %v", err)
 				}
-				want, err := os.ReadFile(filepath.Join(vendor, wrapper, tt.wantScript))
-				if err != nil {
-					t.Fatal(err)
+				tool := module + "/" + wrapper + tt.toolSuffix
+				if got := run("tool", tool); len(got) != 0 {
+					t.Errorf("go tool %s should produce no output, got %q", tool, got)
 				}
-				got := run("tool", module+"/"+wrapper+tt.toolSuffix)
-				if !bytes.Equal(got, want) {
-					t.Errorf("go tool output does not match %s byte for byte", tt.wantScript)
+				output, err := command("tool", tool, "--unused").CombinedOutput()
+				var exitErr *exec.ExitError
+				if !errors.As(err, &exitErr) || exitErr.ExitCode() != 2 || !strings.Contains(string(output), "does not accept arguments") {
+					t.Errorf("go tool %s should reject arguments with a usage error, got %v\n%s", tool, err, output)
 				}
 			}
 		})
