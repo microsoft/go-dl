@@ -20,6 +20,8 @@ import (
 type MicrosoftArchive struct {
 	URL    string
 	SHA256 string
+	// SignatureURL is empty for historical archives without a published signature.
+	SignatureURL string
 }
 
 // RunMicrosoft runs a Microsoft build of Go. command is the wrapper command
@@ -90,6 +92,11 @@ func installMicrosoft(targetDir, command, version string, archive MicrosoftArchi
 	}
 	if err := verifySHA256(archiveFile, archive.SHA256); err != nil {
 		return fmt.Errorf("error verifying SHA256 of %v: %v", archiveFile, err)
+	}
+	if archive.SignatureURL != "" {
+		if err := verifyMicrosoftSignature(archiveFile, archive.SignatureURL); err != nil {
+			return fmt.Errorf("error verifying signature of %v: %w", archiveFile, err)
+		}
 	}
 	log.Printf("Unpacking %v ...", archiveFile)
 	if err := unpackMicrosoftArchive(targetDir, archiveFile); err != nil {

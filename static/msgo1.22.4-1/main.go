@@ -32,11 +32,11 @@ func main() {
 func microsoftArchive() version.MicrosoftArchive {
 	switch {
 	case runtime.GOOS == "linux" && runtime.GOARCH == "amd64":
-		return version.MicrosoftArchive{URL: "https://download.visualstudio.microsoft.com/download/pr/2b09809b-5dda-4fa5-9088-e89676a3bbde/ba511b096cf3e8364bb1b67c6aa8d47a/go1.22.4-20240604.2.linux-amd64.tar.gz", SHA256: "2ea3fa766af6a2bf286c8c37d44fbdf3114a5933892f18ec314302a7ad9aad66"}
+		return version.MicrosoftArchive{URL: "https://download.visualstudio.microsoft.com/download/pr/2b09809b-5dda-4fa5-9088-e89676a3bbde/ba511b096cf3e8364bb1b67c6aa8d47a/go1.22.4-20240604.2.linux-amd64.tar.gz", SHA256: "2ea3fa766af6a2bf286c8c37d44fbdf3114a5933892f18ec314302a7ad9aad66", SignatureURL: "https://download.visualstudio.microsoft.com/download/pr/2b09809b-5dda-4fa5-9088-e89676a3bbde/0f83ed8de34bcb560a2c240b0c68d77a/go1.22.4-20240604.2.linux-amd64.tar.gz.sig"}
 	case runtime.GOOS == "linux" && runtime.GOARCH == "arm":
-		return version.MicrosoftArchive{URL: "https://download.visualstudio.microsoft.com/download/pr/2b09809b-5dda-4fa5-9088-e89676a3bbde/c0792a956df47a23e166ad6569cc395b/go1.22.4-20240604.2.linux-armv6l.tar.gz", SHA256: "6f6206db3720fb2d24cb58cb581192a06c2fdb3b68e37f12cbdfbfb3563e4adc"}
+		return version.MicrosoftArchive{URL: "https://download.visualstudio.microsoft.com/download/pr/2b09809b-5dda-4fa5-9088-e89676a3bbde/c0792a956df47a23e166ad6569cc395b/go1.22.4-20240604.2.linux-armv6l.tar.gz", SHA256: "6f6206db3720fb2d24cb58cb581192a06c2fdb3b68e37f12cbdfbfb3563e4adc", SignatureURL: "https://download.visualstudio.microsoft.com/download/pr/2b09809b-5dda-4fa5-9088-e89676a3bbde/d8cb3e9e81ce6b9ef76d187152a076b8/go1.22.4-20240604.2.linux-armv6l.tar.gz.sig"}
 	case runtime.GOOS == "linux" && runtime.GOARCH == "arm64":
-		return version.MicrosoftArchive{URL: "https://download.visualstudio.microsoft.com/download/pr/2b09809b-5dda-4fa5-9088-e89676a3bbde/521cf6b5f936a4e6069d72b6ceb43519/go1.22.4-20240604.2.linux-arm64.tar.gz", SHA256: "e825691e5c9210dfa2f3c676a6204d8ff730aaa5356332dd0d95b3ba4c5225f5"}
+		return version.MicrosoftArchive{URL: "https://download.visualstudio.microsoft.com/download/pr/2b09809b-5dda-4fa5-9088-e89676a3bbde/521cf6b5f936a4e6069d72b6ceb43519/go1.22.4-20240604.2.linux-arm64.tar.gz", SHA256: "e825691e5c9210dfa2f3c676a6204d8ff730aaa5356332dd0d95b3ba4c5225f5", SignatureURL: "https://download.visualstudio.microsoft.com/download/pr/2b09809b-5dda-4fa5-9088-e89676a3bbde/b158a04ab054d3dbef11e134b138cc55/go1.22.4-20240604.2.linux-arm64.tar.gz.sig"}
 	case runtime.GOOS == "windows" && runtime.GOARCH == "amd64":
 		return version.MicrosoftArchive{URL: "https://download.visualstudio.microsoft.com/download/pr/2b09809b-5dda-4fa5-9088-e89676a3bbde/4a8154ff3efa9ab0cddae8e3f1dead91/go1.22.4-20240604.2.windows-amd64.zip", SHA256: "466202685c5f0c601f5efcab0ce3c693beec9183cb5ee03c8e2e4140476396c7"}
 	default:
