@@ -8,6 +8,128 @@ $ErrorActionPreference = 'Stop'
 $commandName = 'msgo1.25.12-1'
 $version = 'msgo1.25.12-1'
 
+# Read-OpenPGPSignature extracts the RSA signature, the bytes to append to
+# the archive when hashing, and the packet's two-byte hash prefix.
+# Microsoft releases use a single old-format V4 binary-document RSA/SHA-256
+# packet. The parser rejects other formats.
+# Successful parsing does not authenticate the archive. Assert-OpenPGPSignature
+# verifies it against the pinned Microsoft public key.
+function Read-OpenPGPSignature([string] $signaturePath, [int] $signatureSize) {
+    if ((Get-Item -LiteralPath $signaturePath).Length -gt 1024) {
+        throw 'Signature exceeds 1 KiB'
+    }
+    $sig = [IO.File]::ReadAllBytes($signaturePath)
+    if ($sig.Length -gt 0 -and $sig[0] -eq 45) {
+        # ASCII armor can include a CRC to detect accidental corruption.
+        # The CRC does not authenticate the packet; only signature verification does.
+        $armor = [Text.Encoding]::ASCII.GetString($sig).Trim()
+        $armorPattern = @'
+(?x)
+\A -----BEGIN[ ]PGP[ ]SIGNATURE----- \r?\n
+(?: [^:\r\n]+ : [^\r\n]* \r?\n )*          # Optional headers, such as Version:
+\r?\n                                     # Blank line separates headers from payload
+(?<body> (?: [A-Za-z0-9+/]+ ={0,2} \r?\n )+ )
+(?: = [A-Za-z0-9+/]{4} \r?\n )?            # Optional CRC; not part of the payload
+-----END[ ]PGP[ ]SIGNATURE----- \z
+'@
+        if ($armor -cnotmatch $armorPattern) {
+            throw 'Invalid OpenPGP signature armor'
+        }
+        $sig = [Convert]::FromBase64String($Matches['body'])
+    }
+    if ($sig.Length -lt 13) {
+        throw 'Truncated OpenPGP signature packet'
+    }
+    # 0x89 identifies an old-format signature packet with a two-byte body length.
+    $bodyLength = $sig[1] * 256 + $sig[2]
+    if ($sig[0] -ne 0x89 -or $bodyLength -ne ($sig.Length - 3)) {
+        throw 'Expected exactly one old-format OpenPGP signature packet'
+    }
+    $packetVersion, $signatureType, $publicKeyAlgorithm, $hashAlgorithm = $sig[3..6]
+    if ($packetVersion -ne 4 -or $signatureType -ne 0 -or $publicKeyAlgorithm -ne 1 -or $hashAlgorithm -ne 8) {
+        throw 'Expected a V4 binary-document OpenPGP RSA/SHA-256 signature'
+    }
+    # The body starts after the packet header (3 bytes). The hashed fields
+    # include the fixed fields (4 bytes), the length (2 bytes), and the subpackets.
+    $hashedLength = 4 + 2 + $sig[7] * 256 + $sig[8]
+    $hashedEnd = 3 + $hashedLength
+    if ($hashedEnd + 2 -gt $sig.Length) {
+        throw 'Truncated OpenPGP hashed subpackets'
+    }
+
+    # Skip the unhashed length (2 bytes) and subpackets to reach the hash
+    # prefix (2 bytes), followed by the MPI bit count (2 bytes) and RSA signature.
+    # The length is big-endian: multiply the high byte by 256 (2^8), then add the low byte.
+    $hashPrefix = $hashedEnd + 2 + $sig[$hashedEnd] * 256 + $sig[$hashedEnd + 1]
+    $mpi = $hashPrefix + 2
+    if ($mpi + 2 -gt $sig.Length) {
+        throw 'Truncated OpenPGP signature'
+    }
+    $mpiByteCount = [int][Math]::Ceiling(($sig[$mpi] * 256 + $sig[$mpi + 1]) / 8.0)
+    if ($mpiByteCount -le 0 -or $mpiByteCount -gt $signatureSize -or $mpi + 2 + $mpiByteCount -ne $sig.Length) {
+        throw 'Invalid OpenPGP RSA signature'
+    }
+    # OpenPGP stores the signature as a variable-width integer. Restore its
+    # modulus-width byte encoding for .NET; this is not PKCS#1 padding.
+    $rsaSignature = [byte[]]::new($signatureSize)
+    # Skip the MPI bit count (2 bytes) and copy only the signature bytes.
+    [Array]::Copy($sig, $mpi + 2, $rsaSignature, $signatureSize - $mpiByteCount, $mpiByteCount)
+
+    # RFC 4880 section 5.2.4 appends the hashed fields and a V4 trailer to the archive.
+    # Skip the packet header (3 bytes) and end at the last hashed byte.
+    $hashedFields = $sig[3..($hashedEnd - 1)]
+    $trailer = @(
+        4, 255                       # Version and OpenPGP trailer marker (0xff)
+        0, 0                         # High two bytes of the big-endian length (zero under 1 KiB)
+        ($hashedLength -shr 8)       # Next length byte
+        ($hashedLength -band 255)    # Low length byte
+    )
+    return @{
+        HashSuffix = [byte[]] ($hashedFields + $trailer)
+        HashPrefix = $sig[$hashPrefix..($hashPrefix + 1)]
+        Signature = $rsaSignature
+    }
+}
+
+# Assert-OpenPGPSignature verifies the archive's detached signature against
+# the pinned Microsoft public key and throws if verification fails.
+# It uses .NET to compute the SHA-256 digest and verify the RSA signature.
+function Assert-OpenPGPSignature([string] $archive, [string] $signaturePath) {
+    $key = [System.Security.Cryptography.RSAParameters]::new()
+    $key.Modulus = [Convert]::FromBase64String('tHgo0XYax8DBoeKccPyRbpafkHKspkvXmK+5XmbrUQfQqY1uDpV1Mx86/JyCqE24DYmpOVrPNC2L6Dx8FIyqlcqXkahtbx6Fs8MtbeVOoprXArKSyp26pMdiRRus3BuQ73uCqdVXoiQUPksFWmX8BBRTw3ghaoNjKbQu8SJGtlqkk12ci9z2P4TSl1XgSRIP3rd9RS2cVla+PwCbM7vmqoTalTLKjPJXUBeEMFZqCUIwkv/lMjcPA7f0x22hUL5+U54qN2I3Pu8IioXBNSUAIuQo/5UxUByxkwpttXNXyeR0yPqU7Tvh8CYOFo9wxJ+6PuVV4+SQbT5g8VNFOnEd7w==')
+    $key.Exponent = [Convert]::FromBase64String('AQAB')
+    $packet = Read-OpenPGPSignature $signaturePath $key.Modulus.Length
+
+    $hash = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $inputStream = [IO.File]::OpenRead($archive)
+        try {
+            $buffer = [byte[]]::new(65536)
+            while (($count = $inputStream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+                $null = $hash.TransformBlock($buffer, 0, $count, $null, 0)
+            }
+        } finally {
+            $inputStream.Dispose()
+        }
+        $null = $hash.TransformFinalBlock($packet.HashSuffix, 0, $packet.HashSuffix.Length)
+        $digest = $hash.Hash
+    } finally {
+        $hash.Dispose()
+    }
+    $rsa = [System.Security.Cryptography.RSA]::Create()
+    try {
+        $rsa.ImportParameters($key)
+        # The packet's two-byte hash prefix can only reject. Only VerifyHash can authenticate.
+        if ($digest[0] -ne $packet.HashPrefix[0] -or $digest[1] -ne $packet.HashPrefix[1] -or
+            -not $rsa.VerifyHash($digest, $packet.Signature, [System.Security.Cryptography.HashAlgorithmName]::SHA256,
+                [System.Security.Cryptography.RSASignaturePadding]::Pkcs1)) {
+            throw 'OpenPGP signature verification failed'
+        }
+    } finally {
+        $rsa.Dispose()
+    }
+}
+
 try {
     $sdkParent = Join-Path $HOME 'sdk'
     $sdk = Join-Path $sdkParent $version
@@ -62,13 +184,13 @@ try {
     $arch = ([string] $arch).ToLowerInvariant()
     if ($arch -eq 'x64') { $arch = 'amd64' }
     $platform = "$osName-$arch"
-    $url, $digest = switch -CaseSensitive ($platform) {
-        'darwin-amd64' { 'https://download.visualstudio.microsoft.com/download/pr/0839b8e8-6fb1-4b0e-af81-831c2e243817/b3678c5d5452e778b442538430900163/go1.25.12-20260707.5.darwin-amd64.tar.gz', '7bc2c51b29d07b0c64d17d8c5a008907da853c4f941773ac539ab7ae7ddabd8a' }
-        'darwin-arm64' { 'https://download.visualstudio.microsoft.com/download/pr/0839b8e8-6fb1-4b0e-af81-831c2e243817/b229f7e97f982e8e77247989687a5f01/go1.25.12-20260707.5.darwin-arm64.tar.gz', '96294b2128ec556b4737e36dca4defbaea938bd6e871cab19705f92fbace4d2c' }
-        'linux-amd64' { 'https://download.visualstudio.microsoft.com/download/pr/0839b8e8-6fb1-4b0e-af81-831c2e243817/43a71737ac471c200bfbc00fc4cb9f33/go1.25.12-20260707.5.linux-amd64.tar.gz', 'c373e19623c7756a5d1f75fce0ee53b9651fe2244d8f78fd4fb6611dcba86915' }
-        'linux-arm' { 'https://download.visualstudio.microsoft.com/download/pr/0839b8e8-6fb1-4b0e-af81-831c2e243817/d03d9163946c2906768c2b000d26d8de/go1.25.12-20260707.5.linux-armv6l.tar.gz', '9139126272fbcb81aa4be40b8c1ef68f3d75a5e41d38ebff9d35dbdc21a11260' }
-        'linux-arm64' { 'https://download.visualstudio.microsoft.com/download/pr/0839b8e8-6fb1-4b0e-af81-831c2e243817/e3ddd8401aab3eb012c17814dbebe7a7/go1.25.12-20260707.5.linux-arm64.tar.gz', '5458d27bdc7b4714ffb63a963cf1a9c16f8dbd02108a718fb0f694179a1b100c' }
-        'windows-amd64' { 'https://download.visualstudio.microsoft.com/download/pr/0839b8e8-6fb1-4b0e-af81-831c2e243817/d4794c9c2f17ea0946e0b1c359bb2254/go1.25.12-20260707.5.windows-amd64.zip', 'e7b0cba30e156ff873164c96d54fb38860b80bbc7624bea51334657f6a8bf1b1' }
+    $url, $digest, $signatureUrl = switch -CaseSensitive ($platform) {
+        'darwin-amd64' { 'https://download.visualstudio.microsoft.com/download/pr/0839b8e8-6fb1-4b0e-af81-831c2e243817/b3678c5d5452e778b442538430900163/go1.25.12-20260707.5.darwin-amd64.tar.gz', '7bc2c51b29d07b0c64d17d8c5a008907da853c4f941773ac539ab7ae7ddabd8a', 'https://download.visualstudio.microsoft.com/download/pr/0839b8e8-6fb1-4b0e-af81-831c2e243817/36f6c911454d1a08873933e756ae58f3/go1.25.12-20260707.5.darwin-amd64.tar.gz.sig' }
+        'darwin-arm64' { 'https://download.visualstudio.microsoft.com/download/pr/0839b8e8-6fb1-4b0e-af81-831c2e243817/b229f7e97f982e8e77247989687a5f01/go1.25.12-20260707.5.darwin-arm64.tar.gz', '96294b2128ec556b4737e36dca4defbaea938bd6e871cab19705f92fbace4d2c', 'https://download.visualstudio.microsoft.com/download/pr/0839b8e8-6fb1-4b0e-af81-831c2e243817/b83cf05e09d4bb550a0239aaec01e3ac/go1.25.12-20260707.5.darwin-arm64.tar.gz.sig' }
+        'linux-amd64' { 'https://download.visualstudio.microsoft.com/download/pr/0839b8e8-6fb1-4b0e-af81-831c2e243817/43a71737ac471c200bfbc00fc4cb9f33/go1.25.12-20260707.5.linux-amd64.tar.gz', 'c373e19623c7756a5d1f75fce0ee53b9651fe2244d8f78fd4fb6611dcba86915', 'https://download.visualstudio.microsoft.com/download/pr/0839b8e8-6fb1-4b0e-af81-831c2e243817/b1149e896779e995b350cde7eb3732b5/go1.25.12-20260707.5.linux-amd64.tar.gz.sig' }
+        'linux-arm' { 'https://download.visualstudio.microsoft.com/download/pr/0839b8e8-6fb1-4b0e-af81-831c2e243817/d03d9163946c2906768c2b000d26d8de/go1.25.12-20260707.5.linux-armv6l.tar.gz', '9139126272fbcb81aa4be40b8c1ef68f3d75a5e41d38ebff9d35dbdc21a11260', 'https://download.visualstudio.microsoft.com/download/pr/0839b8e8-6fb1-4b0e-af81-831c2e243817/499b26a6b61f9335ec95f9be1af9181c/go1.25.12-20260707.5.linux-armv6l.tar.gz.sig' }
+        'linux-arm64' { 'https://download.visualstudio.microsoft.com/download/pr/0839b8e8-6fb1-4b0e-af81-831c2e243817/e3ddd8401aab3eb012c17814dbebe7a7/go1.25.12-20260707.5.linux-arm64.tar.gz', '5458d27bdc7b4714ffb63a963cf1a9c16f8dbd02108a718fb0f694179a1b100c', 'https://download.visualstudio.microsoft.com/download/pr/0839b8e8-6fb1-4b0e-af81-831c2e243817/841045bf5ffa65f61d4b8a651cf849e6/go1.25.12-20260707.5.linux-arm64.tar.gz.sig' }
+        'windows-amd64' { 'https://download.visualstudio.microsoft.com/download/pr/0839b8e8-6fb1-4b0e-af81-831c2e243817/d4794c9c2f17ea0946e0b1c359bb2254/go1.25.12-20260707.5.windows-amd64.zip', 'e7b0cba30e156ff873164c96d54fb38860b80bbc7624bea51334657f6a8bf1b1', 'https://download.visualstudio.microsoft.com/download/pr/0839b8e8-6fb1-4b0e-af81-831c2e243817/b64aa964570a69ab8d26527b0e09cbcb/go1.25.12-20260707.5.windows-amd64.zip.sig' }
         default { throw "No archive pin for $platform" }
     }
 
@@ -81,6 +203,11 @@ try {
         Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $archive
         if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $digest) {
             throw "SHA-256 mismatch (expected $digest)"
+        }
+        if ($signatureUrl) {
+            $signaturePath = Join-Path $stage 'archive.sig'
+            Invoke-WebRequest -UseBasicParsing -Uri $signatureUrl -OutFile $signaturePath
+            Assert-OpenPGPSignature $archive $signaturePath
         }
 
         if ($onWindows) {

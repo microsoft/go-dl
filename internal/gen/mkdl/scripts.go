@@ -7,12 +7,16 @@ package mkdl
 import (
 	"bytes"
 	"embed"
+	"encoding/base64"
 	"fmt"
 	"go/format"
+	"math/big"
 	"os"
 	"path/filepath"
 	"strings"
 	"text/template"
+
+	"github.com/microsoft/go-dl/internal/version"
 )
 
 //go:embed script.sh.tmpl script.ps1.tmpl script.go.tmpl
@@ -38,6 +42,21 @@ var scriptTemplates = template.Must(
 	))
 
 func generateScripts(pkgDir string, data packageTemplateData) error {
+	armor, key, err := version.MicrosoftSigningKey()
+	if err != nil {
+		return err
+	}
+	scriptData := struct {
+		packageTemplateData
+		KeyArmor    string
+		KeyModulus  string
+		KeyExponent string
+	}{
+		packageTemplateData: data,
+		KeyArmor:            strings.TrimSpace(armor),
+		KeyModulus:          base64.StdEncoding.EncodeToString(key.N.Bytes()),
+		KeyExponent:         base64.StdEncoding.EncodeToString(big.NewInt(int64(key.E)).Bytes()),
+	}
 	for _, extension := range []string{"sh", "ps1"} {
 		name := data.Command + "." + extension
 		scriptDir := filepath.Join(pkgDir, extension)
@@ -46,7 +65,7 @@ func generateScripts(pkgDir string, data packageTemplateData) error {
 		}
 
 		var script bytes.Buffer
-		if err := scriptTemplates.ExecuteTemplate(&script, "script."+extension+".tmpl", data); err != nil {
+		if err := scriptTemplates.ExecuteTemplate(&script, "script."+extension+".tmpl", scriptData); err != nil {
 			return fmt.Errorf("render script %q: %w", filepath.Join(scriptDir, name), err)
 		}
 		if err := os.WriteFile(filepath.Join(scriptDir, name), script.Bytes(), 0o644); err != nil {
