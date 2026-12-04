@@ -24,11 +24,12 @@ var commonTemplateFuncs = template.FuncMap{
 }
 
 type archiveTarget struct {
-	GOOS   string
-	GOARCH string
-	GOARM  string
-	URL    string
-	SHA256 string
+	GOOS         string
+	GOARCH       string
+	GOARM        string
+	URL          string
+	SHA256       string
+	SignatureURL string
 }
 
 type packageTemplateData struct {
@@ -188,11 +189,12 @@ func archiveTargets(entry db.Entry) ([]archiveTarget, error) {
 			return nil, fmt.Errorf("build asset manifest %s contains an invalid SHA256 checksum for %s/%s: %w", entry.Version.Full(), archive.Env.GOOS, archive.Env.GOARCH, err)
 		}
 		current := archiveTarget{
-			GOOS:   archive.Env.GOOS,
-			GOARCH: archive.Env.GOARCH,
-			GOARM:  archive.Env.GOARM,
-			URL:    archive.URL,
-			SHA256: archive.SHA256,
+			GOOS:         archive.Env.GOOS,
+			GOARCH:       archive.Env.GOARCH,
+			GOARM:        archive.Env.GOARM,
+			URL:          archive.URL,
+			SHA256:       archive.SHA256,
+			SignatureURL: archive.PGPSignatureURL,
 		}
 		key := archive.Env.GOOS + "/" + archive.Env.GOARCH
 		if previous, ok := seen[key]; ok {

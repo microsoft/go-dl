@@ -33,7 +33,7 @@ func microsoftArchive() version.MicrosoftArchive {
 	switch {
 	{{- range .Archives}}
 	case runtime.GOOS == {{printf "%q" .GOOS}} && runtime.GOARCH == {{printf "%q" .GOARCH}}:
-		return version.MicrosoftArchive{URL: {{printf "%q" .URL}}, SHA256: {{printf "%q" .SHA256}}}
+		return version.MicrosoftArchive{URL: {{printf "%q" .URL}}, SHA256: {{printf "%q" .SHA256}}{{if .SignatureURL}}, SignatureURL: {{printf "%q" .SignatureURL}}{{end}}}
 	{{- end}}
 	default:
 		return version.MicrosoftArchive{}
