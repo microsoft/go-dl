@@ -49,7 +49,17 @@ try {
     $osName = if ($onWindows) { 'windows' } elseif ($IsLinux) { 'linux' } elseif ($IsMacOS) { 'darwin' } else {
         throw 'Unsupported operating system'
     }
-    $arch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
+    $arch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture
+    if ($onWindows -and $null -eq $arch) {
+        # Windows PowerShell may lack OSArchitecture. In this case, fall back,
+        # and prefer the native architecture that Windows reports to an emulated
+        # process over the process architecture.
+        $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+    }
+    if (-not $arch) {
+        throw 'Could not determine operating system architecture'
+    }
+    $arch = ([string] $arch).ToLowerInvariant()
     if ($arch -eq 'x64') { $arch = 'amd64' }
     $platform = "$osName-$arch"
     $url, $digest = switch -CaseSensitive ($platform) {
