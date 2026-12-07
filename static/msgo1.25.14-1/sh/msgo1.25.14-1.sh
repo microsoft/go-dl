@@ -53,25 +53,34 @@ case $os-$arch in
     'darwin-amd64')
         url='https://download.visualstudio.microsoft.com/download/pr/45c9587d-44d5-49d5-93bb-7523b6a10fa1/4e15601183260f4ca346d48faebe6a04/go1.25.14-20260819.1.darwin-amd64.tar.gz'
         digest='10c30c205ce2d4d74138ba0efa70246a2548a2d5aea19a94315b86f4e4255f7d'
+        signature_url='https://download.visualstudio.microsoft.com/download/pr/45c9587d-44d5-49d5-93bb-7523b6a10fa1/7256f421d5775ddac0da67872253263c/go1.25.14-20260819.1.darwin-amd64.tar.gz.sig'
         ;;
     'darwin-arm64')
         url='https://download.visualstudio.microsoft.com/download/pr/45c9587d-44d5-49d5-93bb-7523b6a10fa1/50bcaea7a1ad76f4dc046ba0884921e9/go1.25.14-20260819.1.darwin-arm64.tar.gz'
         digest='39ce7e3e11bd8bcae608e857797daee1d99467ab9d39554f393965e6183ab6a0'
+        signature_url='https://download.visualstudio.microsoft.com/download/pr/45c9587d-44d5-49d5-93bb-7523b6a10fa1/84bfb6bb586663d5e006aa84aff51891/go1.25.14-20260819.1.darwin-arm64.tar.gz.sig'
         ;;
     'linux-amd64')
         url='https://download.visualstudio.microsoft.com/download/pr/45c9587d-44d5-49d5-93bb-7523b6a10fa1/d6b8a06a6ed07b16914e0af653478360/go1.25.14-20260819.1.linux-amd64.tar.gz'
         digest='25e61684d45ee160b0a9f92b567ec8a2ba96859ccb00b186aa1fba89c5f25ed4'
+        signature_url='https://download.visualstudio.microsoft.com/download/pr/45c9587d-44d5-49d5-93bb-7523b6a10fa1/3e5ec0f916c49459cb875b1ce2b3842c/go1.25.14-20260819.1.linux-amd64.tar.gz.sig'
         ;;
     'linux-arm')
         url='https://download.visualstudio.microsoft.com/download/pr/45c9587d-44d5-49d5-93bb-7523b6a10fa1/0f5e5ce4918ba024e193f22aaa7f14d1/go1.25.14-20260819.1.linux-armv6l.tar.gz'
         digest='9e2e6cac3705f329d572b33e630d95599b31d53d94f864dc5eeac5cb12f992db'
+        signature_url='https://download.visualstudio.microsoft.com/download/pr/45c9587d-44d5-49d5-93bb-7523b6a10fa1/dcb6bf7497f5a9de1e35c618da5359ca/go1.25.14-20260819.1.linux-armv6l.tar.gz.sig'
         ;;
     'linux-arm64')
         url='https://download.visualstudio.microsoft.com/download/pr/45c9587d-44d5-49d5-93bb-7523b6a10fa1/bb0e2ec09ee38bad654400b1740bc7c3/go1.25.14-20260819.1.linux-arm64.tar.gz'
         digest='3e97236ea70c2b8743de9d3e68c554d9d642d4ad9ed44f5e1d27d5504d86ad62'
+        signature_url='https://download.visualstudio.microsoft.com/download/pr/45c9587d-44d5-49d5-93bb-7523b6a10fa1/49a92afc72d3f565da55c9b7c0f8c707/go1.25.14-20260819.1.linux-arm64.tar.gz.sig'
         ;;
     *) fail "no archive pin for $os-$arch" ;;
 esac
+
+if [ -n "$signature_url" ]; then
+    command -v gpg >/dev/null 2>&1 || fail 'OpenPGP verification requires gpg'
+fi
 
 mkdir -p "$sdk_parent"
 stage=$(mktemp -d "$sdk_parent/.msgo.XXXXXXXX")
@@ -89,6 +98,37 @@ else
     fail 'SHA-256 verification requires sha256sum or shasum'
 fi
 [ "${actual%% *}" = "$digest" ] || fail "SHA-256 mismatch (expected $digest)"
+
+if [ -n "$signature_url" ]; then
+    curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+        --max-filesize 1024 --output "$stage/archive.sig" "$signature_url"
+    gpg --no-options --homedir "$stage" --batch --dearmor --output "$stage/signer.gpg" <<'MSGO_SIGNER'
+-----BEGIN PGP PUBLIC KEY BLOCK-----
+Version: BSN Pgp v1.1.0.0
+
+mQENBGBt3ocBCAC0eCjRdhrHwMGh4pxw/JFulp+QcqymS9eYr7leZutRB9CpjW4O
+lXUzHzr8nIKoTbgNiak5Ws80LYvoPHwUjKqVypeRqG1vHoWzwy1t5U6imtcCspLK
+nbqkx2JFG6zcG5Dve4Kp1VeiJBQ+SwVaZfwEFFPDeCFqg2MptC7xIka2WqSTXZyL
+3PY/hNKXVeBJEg/et31FLZxWVr4/AJszu+aqhNqVMsqM8ldQF4QwVmoJQjCS/+Uy
+Nw8Dt/THbaFQvn5Tnio3Yjc+7wiKhcE1JQAi5Cj/lTFQHLGTCm21c1fJ5HTI+pTt
+O+HwJg4Wj3DEn7o+5VXj5JBtPmDxU0U6cR3vABEBAAG0QE1hbmFnZWQgTGFuZ3Vh
+Z2VzIENvbXBpbGVyIERldiBUZWFtIDxtbGFuZ2NvbXBkZXZAbWljcm9zb2Z0LmNv
+bT6JATgEEwEIACIFAmBt3ocCGwMGCwkIBwMCBhUIAgkKCwQWAgMBAh4BAheAAAoJ
+EIEQBTR7jnMsdlQH/1XJO01wECeC1AMIQhNJueb5hBv+7AfSeKF36uQuX9rx5Lxp
+hBgb9x3iEK5CE+xDtLmXx2yJZJIUtLbqxXhAa0Ph1dyLXRKAbVgv3dPlsAzPusMu
+GjTyGeHNAVwodyTp3pggxzWtjoBGnVxpCNpqVDlepzoyBAfP51dd0oQ2JBfaBpNP
+ft04A69W8eS/6pwFvUL5g5zPvczsBJmqMmSiDrNKeSa68/2k9ey1DlbhfA3FPPUx
+13xCFv9pwieHHSyunbTbLzPnfRVdSlA16W7WT9aeF46R4/QyHc4AeU1p8HJtlDPz
+jy3zx0Vd4u+rvgekEhHI7zFyHIdwHWD3UoV9Flk=
+=EZkZ
+-----END PGP PUBLIC KEY BLOCK-----
+MSGO_SIGNER
+    # Trust only the embedded key, without consulting the user's GnuPG configuration.
+    gpg --no-options --homedir "$stage" --batch --no-default-keyring \
+        --keyring "$stage/signer.gpg" --no-auto-key-retrieve --trust-model always \
+        --verify "$stage/archive.sig" "$archive" ||
+        fail 'OpenPGP signature verification failed'
+fi
 
 tar -xzf "$archive" -C "$stage"
 [ -x "$stage/go/bin/go" ] || fail 'archive does not contain go/bin/go'

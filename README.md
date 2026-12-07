@@ -39,6 +39,7 @@ You need Go to vendor or update the scripts, but not to run them once they're ch
     - `curl`
     - `tar` with gzip support
     - Either `sha256sum` or `shasum`
+    - `gpg` for signature verification
     - Other system utilities: `uname`, `mkdir`, `mktemp`, `touch`, `mv`, and `rm`
 - For Windows, Linux, and macOS: a PowerShell script. Dependencies:
     - Windows: Windows PowerShell or PowerShell 7; no external archive tool is required.
