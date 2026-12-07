@@ -5,17 +5,20 @@
 // Command actions-test-matrix produces the dynamic inputs for go-dl CI.
 //
 // The ordinary test matrix always runs ./... at the minimum and current Go
-// versions. Live tests are limited to directly changed downloader commands,
-// plus representative commands when code used by every wrapper changes.
+// versions. Live tests cover directly changed downloader commands, with a
+// smaller release window for broad changes, plus representative commands
+// when code used by every wrapper changes.
 package main
 
 import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"go/version"
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -47,13 +50,27 @@ type sharedChangeLiveTests struct {
 
 // liveTests is the repository policy for networked tests.
 var liveTests = struct {
+	// packageRoots lists dirs whose immediate packages are Go downloaders.
 	packageRoots []string
+	// bulkThreshold is the maximum number of changed downloaders to test
+	// without filtering by the bulk algorithm.
+	bulkThreshold int
+	// bulkReleaseCount is the number of newest published release series (Go
+	// major version) eligible for bulk live testing when filtering by release
+	// series.
+	bulkReleaseCount int
+	// sharedChange selects representative downloaders when shared code changes.
 	sharedChange sharedChangeLiveTests
 }{
 	packageRoots: []string{
 		"latest",
 		"static",
 	},
+	bulkThreshold: 64,
+	// We support the newest two releases. Keep one more, in case we decide to
+	// provide RCs in this repository. And one more old one, for anyone
+	// migrating from a just-EOL release series to a new one.
+	bulkReleaseCount: 4,
 	sharedChange: sharedChangeLiveTests{
 		packages: []string{
 			"latest/msgo",
@@ -204,20 +221,48 @@ func calculateOutputs(changedFiles []string, packages []packageInfo, minGoVersio
 	}
 }
 
+// changedLivePackages selects directly changed downloaders, limits bulk changes
+// to recent release series and floating aliases, then adds shared-code smoke tests.
 func changedLivePackages(changedFiles []string, packages []packageInfo) []string {
-	changed := make(map[string]bool)
-	available := make(map[string]bool)
-	// Direct changes test the command itself. Intersecting the diff with current
-	// packages also means a deleted command is not sent to go run.
+	// changed holds downloader directories selected for live testing.
+	changed := make(map[string]struct{})
+	// available maps each existing downloader directory to its release series.
+	// Empty for floating aliases.
+	available := make(map[string]string)
+	// series is the set of published release series, independent of the diff.
+	series := make(map[string]struct{})
+
+	// Find the downloaders and their release series before narrowing the list by the diff.
 	for _, pkg := range packages {
-		if !matchesAnyPath(pkg.Dir, liveTests.packageRoots) {
+		root, name, ok := strings.Cut(pkg.Dir, "/")
+		if !ok || !slices.Contains(liveTests.packageRoots, root) || strings.Contains(name, "/") {
 			continue
 		}
-		available[pkg.Dir] = true
-		for _, file := range changedFiles {
-			if pathHasPrefix(file, pkg.Dir) {
-				changed["./"+pkg.Dir] = true
-				break
+		goVersion, _, _ := strings.Cut(strings.TrimPrefix(name, "ms"), "-")
+		release := version.Lang(goVersion)
+		available[pkg.Dir] = release
+		if release != "" {
+			series[release] = struct{}{}
+		}
+	}
+	// Match files in existing downloader packages, not nested script emitters.
+	for _, file := range changedFiles {
+		dir := path.Dir(file)
+		if _, ok := available[dir]; ok {
+			changed[dir] = struct{}{}
+		}
+	}
+
+	if len(changed) > liveTests.bulkThreshold && len(series) > liveTests.bulkReleaseCount {
+		ranked := make([]string, 0, len(series))
+		for release := range series {
+			ranked = append(ranked, release)
+		}
+		slices.SortFunc(ranked, version.Compare)
+		recent := ranked[len(ranked)-liveTests.bulkReleaseCount:]
+		for dir := range changed {
+			if release := available[dir]; release != "" && !slices.Contains(recent, release) {
+				delete(changed, dir)
 			}
 		}
 	}
@@ -226,15 +271,15 @@ func changedLivePackages(changedFiles []string, packages []packageInfo) []string
 		// The floating current and previous commands exercise code used by every
 		// wrapper without retesting every historical package.
 		for _, pkg := range liveTests.sharedChange.packages {
-			if available[pkg] {
-				changed["./"+pkg] = true
+			if _, ok := available[pkg]; ok {
+				changed[pkg] = struct{}{}
 			}
 		}
 	}
 
 	result := make([]string, 0, len(changed))
 	for pkg := range changed {
-		result = append(result, pkg)
+		result = append(result, "./"+pkg)
 	}
 	sort.Strings(result)
 	return result
