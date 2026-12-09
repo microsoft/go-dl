@@ -1,0 +1,86 @@
+{
+  "branch": "release-branch.go1.26",
+  "buildId": "3155685",
+  "version": "1.26.12-1",
+  "arches": [
+    {
+      "env": {
+        "GOARCH": "amd64",
+        "GOOS": "darwin"
+      },
+      "sha256": "ebc5283bfbf0ea008052fdb313db8e7d87997499114cfb2daa12f22f6a0fd242",
+      "url": "https://download.visualstudio.microsoft.com/download/pr/123b8de5-5c22-413b-bc38-d1bd087fec22/2480179565499ff6b347ca18ec19ce09/go1.26.12-20261208.2.darwin-amd64.tar.gz",
+      "sha256ChecksumUrl": "https://download.visualstudio.microsoft.com/download/pr/123b8de5-5c22-413b-bc38-d1bd087fec22/a862f071f6a3e4c5b2deb36ad895c5d7/go1.26.12-20261208.2.darwin-amd64.tar.gz.sha256",
+      "pgpSignatureUrl": "https://download.visualstudio.microsoft.com/download/pr/123b8de5-5c22-413b-bc38-d1bd087fec22/2a12fcab0dab4d5f4f529c943bf42136/go1.26.12-20261208.2.darwin-amd64.tar.gz.sig"
+    },
+    {
+      "sha256": "2feb57658a191a4a8d188f9b85ec73583456c921988762a8c302d3a61d0e120f",
+      "url": "https://download.visualstudio.microsoft.com/download/pr/123b8de5-5c22-413b-bc38-d1bd087fec22/3f2f32850d5ab9249a8043293f378f46/go1.26.12-20261208.2.src.tar.gz",
+      "sha256ChecksumUrl": "https://download.visualstudio.microsoft.com/download/pr/123b8de5-5c22-413b-bc38-d1bd087fec22/4ee3e8112e3fff10d5aabfcaf8dc68d3/go1.26.12-20261208.2.src.tar.gz.sha256",
+      "pgpSignatureUrl": "https://download.visualstudio.microsoft.com/download/pr/123b8de5-5c22-413b-bc38-d1bd087fec22/4a567c9b5d0c352aeb7100261e6b7b5a/go1.26.12-20261208.2.src.tar.gz.sig"
+    },
+    {
+      "env": {
+        "GOARCH": "arm64",
+        "GOOS": "darwin"
+      },
+      "sha256": "7fe5f64bf7dd94a188146f0b540e92abc48427067f16627bbe9bee986882a378",
+      "url": "https://download.visualstudio.microsoft.com/download/pr/123b8de5-5c22-413b-bc38-d1bd087fec22/5442cbb715416ea67bc6f79958e96f34/go1.26.12-20261208.2.darwin-arm64.tar.gz",
+      "sha256ChecksumUrl": "https://download.visualstudio.microsoft.com/download/pr/123b8de5-5c22-413b-bc38-d1bd087fec22/3c2816092f9e13640afbef67a91b0757/go1.26.12-20261208.2.darwin-arm64.tar.gz.sha256",
+      "pgpSignatureUrl": "https://download.visualstudio.microsoft.com/download/pr/123b8de5-5c22-413b-bc38-d1bd087fec22/d3168fe3d8bf419649ddd71f4a00c47f/go1.26.12-20261208.2.darwin-arm64.tar.gz.sig"
+    },
+    {
+      "env": {
+        "GOARCH": "arm",
+        "GOARM": "6",
+        "GOOS": "linux"
+      },
+      "sha256": "eab09df31e6066fcfb3459317a0322377eefad89aca265dffc0067b02cd0b8ce",
+      "url": "https://download.visualstudio.microsoft.com/download/pr/123b8de5-5c22-413b-bc38-d1bd087fec22/7061e365606e2dc4b54f6410a9d3b7d0/go1.26.12-20261208.2.linux-armv6l.tar.gz",
+      "sha256ChecksumUrl": "https://download.visualstudio.microsoft.com/download/pr/123b8de5-5c22-413b-bc38-d1bd087fec22/152ec1c59c812275bb7ce69f9e73b013/go1.26.12-20261208.2.linux-armv6l.tar.gz.sha256",
+      "pgpSignatureUrl": "https://download.visualstudio.microsoft.com/download/pr/123b8de5-5c22-413b-bc38-d1bd087fec22/f2bbffc679856eff3ccaf9fd3c725abb/go1.26.12-20261208.2.linux-armv6l.tar.gz.sig"
+    },
+    {
+      "env": {
+        "GOARCH": "arm64",
+        "GOOS": "windows"
+      },
+      "sha256": "d8aa0359b8b546caa0497dc861832b5d4c20ae6e0a76da059df0784c1c4082f3",
+      "url": "https://download.visualstudio.microsoft.com/download/pr/123b8de5-5c22-413b-bc38-d1bd087fec22/9f196c8048019b344394acc3809cdc41/go1.26.12-20261208.2.windows-arm64.zip",
+      "sha256ChecksumUrl": "https://download.visualstudio.microsoft.com/download/pr/123b8de5-5c22-413b-bc38-d1bd087fec22/918cf2ff1e2e859a218cad466f12d6e2/go1.26.12-20261208.2.windows-arm64.zip.sha256",
+      "pgpSignatureUrl": "https://download.visualstudio.microsoft.com/download/pr/123b8de5-5c22-413b-bc38-d1bd087fec22/78622812432ea77c762463831322d5ab/go1.26.12-20261208.2.windows-arm64.zip.sig"
+    },
+    {
+      "env": {
+        "GOARCH": "arm64",
+        "GOOS": "linux"
+      },
+      "sha256": "22978dc39c656a9a7ebc7f9b4c16229aab5c935c5432f97cd25b5dac5c30720e",
+      "url": "https://download.visualstudio.microsoft.com/download/pr/123b8de5-5c22-413b-bc38-d1bd087fec22/bda61f7c371b39ca2c6aff7d70697eb0/go1.26.12-20261208.2.linux-arm64.tar.gz",
+      "sha256ChecksumUrl": "https://download.visualstudio.microsoft.com/download/pr/123b8de5-5c22-413b-bc38-d1bd087fec22/f8f3015edd8ed6cc1850e71282aec80a/go1.26.12-20261208.2.linux-arm64.tar.gz.sha256",
+      "pgpSignatureUrl": "https://download.visualstudio.microsoft.com/download/pr/123b8de5-5c22-413b-bc38-d1bd087fec22/c042791e8f650e813f3e4ae5b05188c8/go1.26.12-20261208.2.linux-arm64.tar.gz.sig"
+    },
+    {
+      "env": {
+        "GOARCH": "amd64",
+        "GOOS": "windows"
+      },
+      "sha256": "83ebff0fd856ed09c20cea88edc2cc199dcbac4dddcd8a2d2f8608530f1daa51",
+      "url": "https://download.visualstudio.microsoft.com/download/pr/123b8de5-5c22-413b-bc38-d1bd087fec22/d6cab4d379b1edd8277be9f0cf212705/go1.26.12-20261208.2.windows-amd64.zip",
+      "sha256ChecksumUrl": "https://download.visualstudio.microsoft.com/download/pr/123b8de5-5c22-413b-bc38-d1bd087fec22/88a8b61aa4c47e350489026628a6d5cf/go1.26.12-20261208.2.windows-amd64.zip.sha256",
+      "pgpSignatureUrl": "https://download.visualstudio.microsoft.com/download/pr/123b8de5-5c22-413b-bc38-d1bd087fec22/c13805b906c4177f047796a0c91bec7e/go1.26.12-20261208.2.windows-amd64.zip.sig"
+    },
+    {
+      "env": {
+        "GOARCH": "amd64",
+        "GOOS": "linux"
+      },
+      "sha256": "adf6cdb21ae0273a2a43ea1dc292506b671f8c60ec632db56c769089604e2306",
+      "url": "https://download.visualstudio.microsoft.com/download/pr/123b8de5-5c22-413b-bc38-d1bd087fec22/e7d6c7daa9bb0c739fe7216a6ef1c9b2/go1.26.12-20261208.2.linux-amd64.tar.gz",
+      "sha256ChecksumUrl": "https://download.visualstudio.microsoft.com/download/pr/123b8de5-5c22-413b-bc38-d1bd087fec22/346a5f7192f4cdc6b473c9f30b95046a/go1.26.12-20261208.2.linux-amd64.tar.gz.sha256",
+      "pgpSignatureUrl": "https://download.visualstudio.microsoft.com/download/pr/123b8de5-5c22-413b-bc38-d1bd087fec22/24b774d321f658d0bbd517d0d46b23e7/go1.26.12-20261208.2.linux-amd64.tar.gz.sig"
+    }
+  ],
+  "goSrcURL": "https://download.visualstudio.microsoft.com/download/pr/123b8de5-5c22-413b-bc38-d1bd087fec22/3f2f32850d5ab9249a8043293f378f46/go1.26.12-20261208.2.src.tar.gz",
+  "goSrcSHA256": "2feb57658a191a4a8d188f9b85ec73583456c921988762a8c302d3a61d0e120f"
+}
