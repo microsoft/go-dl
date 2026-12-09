@@ -6,14 +6,14 @@ Use these commands to install and set up wrappers for other release channels, or
 
 ## Stable release tracking
 
-`msgo` currently downloads Microsoft build of Go 1.27.4-1.
+`msgo` currently downloads Microsoft build of Go 1.27.5-1.
 
 ```console
 go install github.com/microsoft/go-dl/latest/msgo@latest
 msgo download
 ```
 
-`msgo-previous` follows the previous stable Go release series and currently downloads Microsoft build of Go 1.26.11-1.
+`msgo-previous` follows the previous stable Go release series and currently downloads Microsoft build of Go 1.26.12-1.
 
 ```console
 go install github.com/microsoft/go-dl/latest/msgo-previous@latest
@@ -22,14 +22,14 @@ msgo-previous download
 
 ## Release series tracking
 
-`msgo1.27` stays on Go 1.27 and currently downloads Microsoft build of Go 1.27.4-1.
+`msgo1.27` stays on Go 1.27 and currently downloads Microsoft build of Go 1.27.5-1.
 
 ```console
 go install github.com/microsoft/go-dl/latest/msgo1.27@latest
 msgo1.27 download
 ```
 
-`msgo1.26` stays on Go 1.26 and currently downloads Microsoft build of Go 1.26.11-1.
+`msgo1.26` stays on Go 1.26 and currently downloads Microsoft build of Go 1.26.12-1.
 
 ```console
 go install github.com/microsoft/go-dl/latest/msgo1.26@latest
@@ -41,6 +41,6 @@ msgo1.26 download
 Install a wrapper from `static` to select one exact Microsoft build of Go:
 
 ```console
-go install github.com/microsoft/go-dl/static/msgo1.27.4-1@latest
-msgo1.27.4-1 download
+go install github.com/microsoft/go-dl/static/msgo1.27.5-1@latest
+msgo1.27.5-1 download
 ```
