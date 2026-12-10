@@ -6,7 +6,7 @@
 
 $ErrorActionPreference = 'Stop'
 $commandName = 'msgo1.26'
-$version = 'msgo1.26.11-1'
+$version = 'msgo1.26.12-1'
 
 try {
     $sdkParent = Join-Path $HOME 'sdk'
@@ -63,13 +63,13 @@ try {
     if ($arch -eq 'x64') { $arch = 'amd64' }
     $platform = "$osName-$arch"
     $url, $digest = switch -CaseSensitive ($platform) {
-        'darwin-amd64' { 'https://download.visualstudio.microsoft.com/download/pr/54cd6c58-3476-493c-8076-398285e69f34/1e23967d2ecbed85f60568e05acbc493/go1.26.11-20261110.4.darwin-amd64.tar.gz', 'c129112bfa7b9d52e58f4689ca1ba6fb98a7ef4300ba3a71e2ae0b4b206d7ca0' }
-        'darwin-arm64' { 'https://download.visualstudio.microsoft.com/download/pr/54cd6c58-3476-493c-8076-398285e69f34/747f1b636324e209e55c19ba8a04e668/go1.26.11-20261110.4.darwin-arm64.tar.gz', '692eb12ca2e2539a674ba7b174eaa796b6adf01594175f8e7a679ee7086f621a' }
-        'linux-amd64' { 'https://download.visualstudio.microsoft.com/download/pr/54cd6c58-3476-493c-8076-398285e69f34/ea9353fcf64a4653a95954f8aace37c5/go1.26.11-20261110.4.linux-amd64.tar.gz', '6d91a8577474f1318d01a2d03e41bc5b43fedb4c4971a3d4967d7ddf052ccc0f' }
-        'linux-arm' { 'https://download.visualstudio.microsoft.com/download/pr/54cd6c58-3476-493c-8076-398285e69f34/9f91cae3f0e27e31b1cb1170cedd10ee/go1.26.11-20261110.4.linux-armv6l.tar.gz', '3a826585cccf0b98ad52f4225477339d3abe39539005ea761d561e1514720911' }
-        'linux-arm64' { 'https://download.visualstudio.microsoft.com/download/pr/54cd6c58-3476-493c-8076-398285e69f34/f5772b3fb456c9e831f3cc1cc5486687/go1.26.11-20261110.4.linux-arm64.tar.gz', '8a172f6279aca03e4a001262eee5e8d90ee79d9dcb8f55f539fcec11fee0029f' }
-        'windows-amd64' { 'https://download.visualstudio.microsoft.com/download/pr/54cd6c58-3476-493c-8076-398285e69f34/6c5d46bb6574989355a329eb8cd7c3ca/go1.26.11-20261110.4.windows-amd64.zip', '3c9631a1f934f44b17ec43ffafa8691cb3966206203b84e50fc67439979263a6' }
-        'windows-arm64' { 'https://download.visualstudio.microsoft.com/download/pr/54cd6c58-3476-493c-8076-398285e69f34/6e74bc805dc7d4c89560223c88adcd76/go1.26.11-20261110.4.windows-arm64.zip', '26ec73ea50073e8f54a4016fac2eb688f8821f486aaad944515cb0259bac7acc' }
+        'darwin-amd64' { 'https://download.visualstudio.microsoft.com/download/pr/123b8de5-5c22-413b-bc38-d1bd087fec22/2480179565499ff6b347ca18ec19ce09/go1.26.12-20261208.2.darwin-amd64.tar.gz', 'ebc5283bfbf0ea008052fdb313db8e7d87997499114cfb2daa12f22f6a0fd242' }
+        'darwin-arm64' { 'https://download.visualstudio.microsoft.com/download/pr/123b8de5-5c22-413b-bc38-d1bd087fec22/5442cbb715416ea67bc6f79958e96f34/go1.26.12-20261208.2.darwin-arm64.tar.gz', '7fe5f64bf7dd94a188146f0b540e92abc48427067f16627bbe9bee986882a378' }
+        'linux-amd64' { 'https://download.visualstudio.microsoft.com/download/pr/123b8de5-5c22-413b-bc38-d1bd087fec22/e7d6c7daa9bb0c739fe7216a6ef1c9b2/go1.26.12-20261208.2.linux-amd64.tar.gz', 'adf6cdb21ae0273a2a43ea1dc292506b671f8c60ec632db56c769089604e2306' }
+        'linux-arm' { 'https://download.visualstudio.microsoft.com/download/pr/123b8de5-5c22-413b-bc38-d1bd087fec22/7061e365606e2dc4b54f6410a9d3b7d0/go1.26.12-20261208.2.linux-armv6l.tar.gz', 'eab09df31e6066fcfb3459317a0322377eefad89aca265dffc0067b02cd0b8ce' }
+        'linux-arm64' { 'https://download.visualstudio.microsoft.com/download/pr/123b8de5-5c22-413b-bc38-d1bd087fec22/bda61f7c371b39ca2c6aff7d70697eb0/go1.26.12-20261208.2.linux-arm64.tar.gz', '22978dc39c656a9a7ebc7f9b4c16229aab5c935c5432f97cd25b5dac5c30720e' }
+        'windows-amd64' { 'https://download.visualstudio.microsoft.com/download/pr/123b8de5-5c22-413b-bc38-d1bd087fec22/d6cab4d379b1edd8277be9f0cf212705/go1.26.12-20261208.2.windows-amd64.zip', '83ebff0fd856ed09c20cea88edc2cc199dcbac4dddcd8a2d2f8608530f1daa51' }
+        'windows-arm64' { 'https://download.visualstudio.microsoft.com/download/pr/123b8de5-5c22-413b-bc38-d1bd087fec22/9f196c8048019b344394acc3809cdc41/go1.26.12-20261208.2.windows-arm64.zip', 'd8aa0359b8b546caa0497dc861832b5d4c20ae6e0a76da059df0784c1c4082f3' }
         default { throw "No archive pin for $platform" }
     }
 

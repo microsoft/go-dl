@@ -6,7 +6,7 @@
 
 $ErrorActionPreference = 'Stop'
 $commandName = 'msgo1.27'
-$version = 'msgo1.27.4-1'
+$version = 'msgo1.27.5-1'
 
 try {
     $sdkParent = Join-Path $HOME 'sdk'
@@ -63,13 +63,13 @@ try {
     if ($arch -eq 'x64') { $arch = 'amd64' }
     $platform = "$osName-$arch"
     $url, $digest = switch -CaseSensitive ($platform) {
-        'darwin-amd64' { 'https://download.visualstudio.microsoft.com/download/pr/b32709ee-0545-4d3f-913f-bf51b626be52/43ccd825778df800bdfe4e643b21c993/go1.27.4-20261110.2.darwin-amd64.tar.gz', '67a3de1ff011455e7b2695b9d9784660d2ced50d820d4a4651a67d1307f44ff8' }
-        'darwin-arm64' { 'https://download.visualstudio.microsoft.com/download/pr/b32709ee-0545-4d3f-913f-bf51b626be52/78d35f2d102e66366832eced0595c03c/go1.27.4-20261110.2.darwin-arm64.tar.gz', '795f9410a78103483f5442d85616ce36a6137527f9dd18e3d695269e44029e71' }
-        'linux-amd64' { 'https://download.visualstudio.microsoft.com/download/pr/b32709ee-0545-4d3f-913f-bf51b626be52/33fbba165da669d1cb19d3799e623805/go1.27.4-20261110.2.linux-amd64.tar.gz', '423eee29e71d3da6b8d59f7fa080ca21f28015857af58f3da5349c264a5f3f2f' }
-        'linux-arm' { 'https://download.visualstudio.microsoft.com/download/pr/b32709ee-0545-4d3f-913f-bf51b626be52/b06b03f79d14ea3068c9c533713c6999/go1.27.4-20261110.2.linux-armv6l.tar.gz', 'd68af464b9e935b933218de4262e98262b2d481112b82ac8e4a3b635e49bccaa' }
-        'linux-arm64' { 'https://download.visualstudio.microsoft.com/download/pr/b32709ee-0545-4d3f-913f-bf51b626be52/a5caf67eaca4942d973c08bb1e54fa40/go1.27.4-20261110.2.linux-arm64.tar.gz', '8bd381cdc3a3dc932117a3c32ac49ac8787d8a32ca4fba13ecbac890265afd3a' }
-        'windows-amd64' { 'https://download.visualstudio.microsoft.com/download/pr/b32709ee-0545-4d3f-913f-bf51b626be52/047873dd94d8bdb8e5298a6f465c1d82/go1.27.4-20261110.2.windows-amd64.zip', '4f8e74152881060f4f5173c27fb43d1c94287cae305c54548fcccb6e2d9f628f' }
-        'windows-arm64' { 'https://download.visualstudio.microsoft.com/download/pr/b32709ee-0545-4d3f-913f-bf51b626be52/287ae53a80f46f3b2844dfbacb58ff89/go1.27.4-20261110.2.windows-arm64.zip', '6b5c3176b7444d0b00de7b2490b487103bf0d970bfc4fc95f0c95dfb030f95d6' }
+        'darwin-amd64' { 'https://download.visualstudio.microsoft.com/download/pr/971fdf43-2559-46d0-a95a-0934e911eaf2/1da74d17a50d300911cb3387f27be157/go1.27.5-20261208.1.darwin-amd64.tar.gz', '22ad4acf60cbf400997e038072f821dbf0e7dbb2009554c4c5c623030f9233cf' }
+        'darwin-arm64' { 'https://download.visualstudio.microsoft.com/download/pr/971fdf43-2559-46d0-a95a-0934e911eaf2/0e25ba928fd6de13edc93b8ae815ec0d/go1.27.5-20261208.1.darwin-arm64.tar.gz', '2cc524a1b34ed30697c2b7aba0738034965c2f0793546e523e8167f0508dda29' }
+        'linux-amd64' { 'https://download.visualstudio.microsoft.com/download/pr/971fdf43-2559-46d0-a95a-0934e911eaf2/1091eb85a2b65c3e12351da75ff1b9cf/go1.27.5-20261208.1.linux-amd64.tar.gz', '189cf0e2b974c60675c9a6922d67fd960886c17170991289f953abbb9fd20c14' }
+        'linux-arm' { 'https://download.visualstudio.microsoft.com/download/pr/971fdf43-2559-46d0-a95a-0934e911eaf2/a9d0409017ac8a27cfe97bebf2f95d17/go1.27.5-20261208.1.linux-armv6l.tar.gz', '075c5ac5aafb56fd84767bf8c3a0a2fc669f93070f3e673037abced04c1e1147' }
+        'linux-arm64' { 'https://download.visualstudio.microsoft.com/download/pr/971fdf43-2559-46d0-a95a-0934e911eaf2/8fcfb060ba914b0d1d64d855a98b3fef/go1.27.5-20261208.1.linux-arm64.tar.gz', '42a6032381c0c0cbe083016fb1a8f05f0813bf2b4cbb546d73817301d7887701' }
+        'windows-amd64' { 'https://download.visualstudio.microsoft.com/download/pr/971fdf43-2559-46d0-a95a-0934e911eaf2/4d387c98571f022133c03a7987ab988f/go1.27.5-20261208.1.windows-amd64.zip', '2cca236d1a76520af9558f9876f1cefe8a38c122b175c1f96221eb1cec43e4c5' }
+        'windows-arm64' { 'https://download.visualstudio.microsoft.com/download/pr/971fdf43-2559-46d0-a95a-0934e911eaf2/8bdb44702b4d6133f8cffec47c660d30/go1.27.5-20261208.1.windows-arm64.zip', '106c9cb7a9b1b2ca184fa1b7692ac8dfad20a4b5d5fe93c159aa55b18ab0ef37' }
         default { throw "No archive pin for $platform" }
     }
 

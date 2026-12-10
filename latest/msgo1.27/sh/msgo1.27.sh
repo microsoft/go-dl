@@ -7,7 +7,7 @@
 
 set -eu
 command_name='msgo1.27'
-version='msgo1.27.4-1'
+version='msgo1.27.5-1'
 
 fail() {
     printf '%s: %s\n' "$command_name" "$*" >&2
@@ -51,24 +51,24 @@ esac
 
 case $os-$arch in
     'darwin-amd64')
-        url='https://download.visualstudio.microsoft.com/download/pr/b32709ee-0545-4d3f-913f-bf51b626be52/43ccd825778df800bdfe4e643b21c993/go1.27.4-20261110.2.darwin-amd64.tar.gz'
-        digest='67a3de1ff011455e7b2695b9d9784660d2ced50d820d4a4651a67d1307f44ff8'
+        url='https://download.visualstudio.microsoft.com/download/pr/971fdf43-2559-46d0-a95a-0934e911eaf2/1da74d17a50d300911cb3387f27be157/go1.27.5-20261208.1.darwin-amd64.tar.gz'
+        digest='22ad4acf60cbf400997e038072f821dbf0e7dbb2009554c4c5c623030f9233cf'
         ;;
     'darwin-arm64')
-        url='https://download.visualstudio.microsoft.com/download/pr/b32709ee-0545-4d3f-913f-bf51b626be52/78d35f2d102e66366832eced0595c03c/go1.27.4-20261110.2.darwin-arm64.tar.gz'
-        digest='795f9410a78103483f5442d85616ce36a6137527f9dd18e3d695269e44029e71'
+        url='https://download.visualstudio.microsoft.com/download/pr/971fdf43-2559-46d0-a95a-0934e911eaf2/0e25ba928fd6de13edc93b8ae815ec0d/go1.27.5-20261208.1.darwin-arm64.tar.gz'
+        digest='2cc524a1b34ed30697c2b7aba0738034965c2f0793546e523e8167f0508dda29'
         ;;
     'linux-amd64')
-        url='https://download.visualstudio.microsoft.com/download/pr/b32709ee-0545-4d3f-913f-bf51b626be52/33fbba165da669d1cb19d3799e623805/go1.27.4-20261110.2.linux-amd64.tar.gz'
-        digest='423eee29e71d3da6b8d59f7fa080ca21f28015857af58f3da5349c264a5f3f2f'
+        url='https://download.visualstudio.microsoft.com/download/pr/971fdf43-2559-46d0-a95a-0934e911eaf2/1091eb85a2b65c3e12351da75ff1b9cf/go1.27.5-20261208.1.linux-amd64.tar.gz'
+        digest='189cf0e2b974c60675c9a6922d67fd960886c17170991289f953abbb9fd20c14'
         ;;
     'linux-arm')
-        url='https://download.visualstudio.microsoft.com/download/pr/b32709ee-0545-4d3f-913f-bf51b626be52/b06b03f79d14ea3068c9c533713c6999/go1.27.4-20261110.2.linux-armv6l.tar.gz'
-        digest='d68af464b9e935b933218de4262e98262b2d481112b82ac8e4a3b635e49bccaa'
+        url='https://download.visualstudio.microsoft.com/download/pr/971fdf43-2559-46d0-a95a-0934e911eaf2/a9d0409017ac8a27cfe97bebf2f95d17/go1.27.5-20261208.1.linux-armv6l.tar.gz'
+        digest='075c5ac5aafb56fd84767bf8c3a0a2fc669f93070f3e673037abced04c1e1147'
         ;;
     'linux-arm64')
-        url='https://download.visualstudio.microsoft.com/download/pr/b32709ee-0545-4d3f-913f-bf51b626be52/a5caf67eaca4942d973c08bb1e54fa40/go1.27.4-20261110.2.linux-arm64.tar.gz'
-        digest='8bd381cdc3a3dc932117a3c32ac49ac8787d8a32ca4fba13ecbac890265afd3a'
+        url='https://download.visualstudio.microsoft.com/download/pr/971fdf43-2559-46d0-a95a-0934e911eaf2/8fcfb060ba914b0d1d64d855a98b3fef/go1.27.5-20261208.1.linux-arm64.tar.gz'
+        digest='42a6032381c0c0cbe083016fb1a8f05f0813bf2b4cbb546d73817301d7887701'
         ;;
     *) fail "no archive pin for $os-$arch" ;;
 esac
