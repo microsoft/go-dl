@@ -5,12 +5,24 @@
 package mkdl
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/pem"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/microsoft/go-dl/internal/gen/db"
 	"github.com/microsoft/go-infra/assets"
@@ -187,6 +199,7 @@ func TestVendorScriptPackages(t *testing.T) {
 					t.Errorf("expected unselected script %s to be absent, got %v", name, err)
 				}
 			}
+
 			if tt.wantScript != "" {
 				if _, err := os.Stat(filepath.Join(vendor, "internal", "version")); !errors.Is(err, os.ErrNotExist) {
 					t.Errorf("script package should not pull in the Go wrapper implementation, got %v", err)
@@ -201,6 +214,148 @@ func TestVendorScriptPackages(t *testing.T) {
 				if len(installed) != 0 {
 					t.Errorf("go install %s created executables in GOBIN: %v", tool, installed)
 				}
+			}
+		})
+	}
+}
+
+// TestScriptDownload runs both generated launchers against a local server.
+// It checks that retries are bounded, a bad checksum leaves no SDK installed,
+// and a successful download prints only the Go binary path to stdout.
+func TestScriptDownload(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("the test fixture uses the Unix SDK layout (go/bin/go)")
+	}
+
+	var tarContents bytes.Buffer
+	compressed := gzip.NewWriter(&tarContents)
+	tarArchive := tar.NewWriter(compressed)
+	fakeGo := "#!/bin/sh\nexit 0\n"
+	if err := tarArchive.WriteHeader(&tar.Header{Name: "go/bin/go", Mode: 0o755, Size: int64(len(fakeGo))}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tarArchive.Write([]byte(fakeGo)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tarArchive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := compressed.Close(); err != nil {
+		t.Fatal(err)
+	}
+	actual := fmt.Sprintf("%x", sha256.Sum256(tarContents.Bytes()))
+
+	for _, extension := range []string{"sh", "ps1"} {
+		t.Run(extension, func(t *testing.T) {
+			interpreter := "sh"
+			if extension == "ps1" {
+				interpreter = "pwsh"
+			}
+			required := []string{interpreter, "tar"}
+			if extension == "sh" {
+				required = append(required, "curl")
+				if _, err := exec.LookPath("sha256sum"); err != nil {
+					required = append(required, "shasum")
+				}
+			}
+			for _, name := range required {
+				if _, err := exec.LookPath(name); err != nil {
+					t.Skipf("%s is unavailable: %v", name, err)
+				}
+			}
+			for _, tt := range []struct {
+				name         string
+				firstStatus  int
+				alwaysFail   bool
+				badDigest    bool
+				wantRequests int32
+				wantError    string
+			}{
+				{name: "recovers from 503", firstStatus: 503, wantRequests: 2},
+				{name: "stops after three attempts", firstStatus: 503, alwaysFail: true, wantRequests: 3, wantError: "503"},
+				{name: "does not retry 404", firstStatus: 404, alwaysFail: true, wantRequests: 1, wantError: "404"},
+				{name: "does not retry a checksum mismatch", badDigest: true, wantRequests: 1, wantError: "SHA-256 mismatch"},
+			} {
+				t.Run(tt.name, func(t *testing.T) {
+					t.Parallel()
+					var requests atomic.Int32
+					server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						if request := requests.Add(1); tt.firstStatus != 0 && (request == 1 || tt.alwaysFail) {
+							w.WriteHeader(tt.firstStatus)
+							return
+						}
+						_, _ = w.Write(tarContents.Bytes())
+					}))
+					dir := t.TempDir()
+					env := append(os.Environ(), "HOME="+dir, "NO_PROXY=127.0.0.1", "no_proxy=127.0.0.1")
+					if extension == "sh" {
+						server.StartTLS()
+						ca := filepath.Join(dir, "server.pem")
+						cert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+						if err := os.WriteFile(ca, cert, 0o600); err != nil {
+							t.Fatal(err)
+						}
+						env = append(env, "CURL_CA_BUNDLE="+ca, "CURL_HOME="+dir)
+					} else {
+						server.Start()
+					}
+					defer server.Close()
+
+					digest := actual
+					if tt.badDigest {
+						digest = testSHA256
+					}
+					url := server.URL + "/archive.tar.gz"
+					const version = "msgo-test"
+					data := packageTemplateData{
+						Command:         "msgo",
+						ResolvedVersion: version,
+						Archives:        []archiveTarget{{GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, URL: url, SHA256: digest}},
+					}
+					if err := generateScripts(dir, data); err != nil {
+						t.Fatal(err)
+					}
+					script := filepath.Join(dir, extension, "msgo."+extension)
+					args := []string{script, "download"}
+					if extension == "ps1" {
+						args = append([]string{"-NoProfile", "-NonInteractive", "-File"}, args...)
+					}
+					ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+					defer cancel()
+					cmd := exec.CommandContext(ctx, interpreter, args...)
+					cmd.Env = env
+					var stderr bytes.Buffer
+					cmd.Stderr = &stderr
+					stdout, err := cmd.Output()
+					if got := requests.Load(); got != tt.wantRequests {
+						t.Errorf("made %d requests, want %d\n%s", got, tt.wantRequests, stderr.String())
+					}
+					sdk := filepath.Join(dir, "sdk", version)
+					if tt.wantError == "" {
+						if err != nil || string(stdout) != filepath.Join(sdk, "bin", "go")+"\n" {
+							t.Fatalf("download: %v\nstdout: %q\nstderr: %s", err, stdout, stderr.String())
+						}
+						if _, err := os.Stat(filepath.Join(sdk, ".unpacked-success")); err != nil {
+							t.Fatal(err)
+						}
+						return
+					}
+					if err == nil || len(stdout) != 0 || !strings.Contains(stderr.String(), tt.wantError) ||
+						!strings.Contains(stderr.String(), url) {
+						t.Fatalf("expected download failure containing %q and %s; got %v\nstdout: %q\nstderr: %s",
+							tt.wantError, url, err, stdout, stderr.String())
+					}
+					if tt.badDigest {
+						for _, sum := range []string{digest, actual} {
+							if !strings.Contains(strings.ToLower(stderr.String()), sum) {
+								t.Errorf("checksum diagnostic does not contain %s: %s", sum, stderr.String())
+							}
+						}
+					}
+					if _, err := os.Stat(sdk); !errors.Is(err, os.ErrNotExist) {
+						t.Errorf("failed download left an SDK at %s: %v", sdk, err)
+					}
+				})
 			}
 		})
 	}

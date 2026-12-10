@@ -72,7 +72,8 @@ trap 'exit 1' HUP INT TERM
 archive=$stage/archive.tar.gz
 printf '%s: downloading %s for %s-%s\n' "$command_name" "$version" "$os" "$arch" >&2
 curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-    --output "$archive" "$url"
+    --connect-timeout 30 --max-time 1200 --retry 2 --retry-max-time 1200 \
+    --output "$archive" "$url" || fail "could not download $url"
 if command -v sha256sum >/dev/null 2>&1; then
     actual=$(sha256sum < "$archive")
 elif command -v shasum >/dev/null 2>&1; then
@@ -80,9 +81,10 @@ elif command -v shasum >/dev/null 2>&1; then
 else
     fail 'SHA-256 verification requires sha256sum or shasum'
 fi
-[ "${actual%% *}" = "$digest" ] || fail "SHA-256 mismatch (expected $digest)"
+actual=${actual%% *}
+[ "$actual" = "$digest" ] || fail "SHA-256 mismatch for $url (expected $digest, got $actual)"
 
-tar -xzf "$archive" -C "$stage"
+tar -xzf "$archive" -C "$stage" || fail "could not extract Go archive (tar exit code $?)"
 [ -x "$stage/go/bin/go" ] || fail 'archive does not contain go/bin/go'
 touch "$stage/go/.unpacked-success"
 # Move into the parent by basename so a concurrent install cannot nest the SDK.

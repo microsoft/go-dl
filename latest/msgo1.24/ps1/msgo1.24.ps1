@@ -8,6 +8,51 @@ $ErrorActionPreference = 'Stop'
 $commandName = 'msgo1.24'
 $version = 'msgo1.24.13-1'
 
+function Test-TransientNetworkError($exception) {
+    for ($cause = $exception; $cause; $cause = $cause.InnerException) {
+        if ($cause -is [Net.WebException] -and $cause.Status -in @(
+            'ConnectFailure', 'ConnectionClosed', 'NameResolutionFailure', 'ReceiveFailure', 'SendFailure', 'Timeout'
+        )) {
+            return $true
+        }
+        if ($cause -is [Net.Sockets.SocketException] -or $cause -is [TimeoutException] -or
+            $cause -is [Threading.Tasks.TaskCanceledException]) {
+            return $true
+        }
+    }
+    return $false
+}
+
+function Save-Archive($url, $archive) {
+    $ProgressPreference = 'SilentlyContinue'
+    $timeouts = if ($PSVersionTable.PSVersion -ge '7.4') {
+        @{ ConnectionTimeoutSeconds = 30; OperationTimeoutSeconds = 120 }
+    } else {
+        @{ TimeoutSec = 1200 }
+    }
+    for ($attempt = 1; ; $attempt++) {
+        try {
+            Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $archive @timeouts
+            return
+        } catch {
+            $exception = $_.Exception
+            $detail = $exception.Message
+            if ($exception.PSObject.Properties['Response'] -and $exception.Response) {
+                $status = [int] $exception.Response.StatusCode
+                $detail = "HTTP ${status}: $detail"
+                $retryable = $status -in 408, 429, 500, 502, 503, 504
+            } else {
+                $retryable = Test-TransientNetworkError $exception
+            }
+            if (-not $retryable -or $attempt -ge 3) {
+                throw "Could not download ${url}: $detail"
+            }
+            [Console]::Error.WriteLine("${commandName}: download attempt $attempt failed ($detail); retrying")
+            Start-Sleep -Seconds $attempt
+        }
+    }
+}
+
 try {
     $sdkParent = Join-Path $HOME 'sdk'
     $sdk = Join-Path $sdkParent $version
@@ -71,23 +116,28 @@ try {
         'windows-amd64' { 'https://download.visualstudio.microsoft.com/download/pr/afbe31b0-e28e-4753-b212-1dabc02e90e9/13b9e90864d76f06dfaf8da78aa87799/go1.24.13-20260204.5.windows-amd64.zip', '681971df418347fb84fa63e0866822e683d6ee6c17fc308bd54448096deec32e' }
         default { throw "No archive pin for $platform" }
     }
+    $extension = switch -Wildcard (([Uri] $url).AbsolutePath) {
+        '*.zip' { 'zip' }
+        '*.tar.gz' { 'tar.gz' }
+        default { throw "Unsupported archive format for $url" }
+    }
 
     $stage = Join-Path $sdkParent ('.msgo.' + [guid]::NewGuid())
     [IO.Directory]::CreateDirectory($stage) | Out-Null
     try {
-        $extension = if ($onWindows) { 'zip' } else { 'tar.gz' }
         $archive = Join-Path $stage "archive.$extension"
         [Console]::Error.WriteLine("${commandName}: downloading $version for $platform")
-        Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $archive
-        if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $digest) {
-            throw "SHA-256 mismatch (expected $digest)"
+        Save-Archive $url $archive
+        $actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
+        if ($actual -ne $digest) {
+            throw "SHA-256 mismatch for $url (expected $digest, got $actual)"
         }
 
-        if ($onWindows) {
+        if ($extension -eq 'zip') {
             Expand-Archive -LiteralPath $archive -DestinationPath $stage
         } else {
             & tar -xzf $archive -C $stage
-            if ($LASTEXITCODE -ne 0) { throw 'Could not extract Go archive' }
+            if ($LASTEXITCODE -ne 0) { throw "Could not extract Go archive (tar exit code $LASTEXITCODE)" }
         }
         $stagedGo = Join-Path $stage 'go'
         if (-not (Test-Path -LiteralPath (Join-Path $stagedGo $binary) -PathType Leaf)) {
