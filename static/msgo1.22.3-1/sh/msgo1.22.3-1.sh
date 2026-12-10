@@ -22,13 +22,16 @@ sdk_parent=$HOME/sdk
 sdk=$sdk_parent/$version
 go_bin=$sdk/bin/go
 
+is_installed() {
+    [ -f "$sdk/.unpacked-success" ] && [ -x "$go_bin" ]
+}
+
 if [ "$#" -ne 1 ] || [ "$1" != download ]; then
-    [ -f "$sdk/.unpacked-success" ] && [ -x "$go_bin" ] ||
-        fail "not installed at $sdk; rerun this script with 'download'"
+    is_installed || fail "not installed at $sdk; rerun this script with 'download'"
     GOROOT=$sdk PATH=$sdk/bin${PATH:+:$PATH} exec "$go_bin" "$@"
 fi
 
-if [ -f "$sdk/.unpacked-success" ] && [ -x "$go_bin" ]; then
+if is_installed; then
     printf '%s\n' "$go_bin"
     exit 0
 fi
@@ -89,5 +92,7 @@ tar -xzf "$archive" -C "$stage" || fail "could not extract Go archive (tar exit 
 touch "$stage/go/.unpacked-success"
 # Move into the parent by basename so a concurrent install cannot nest the SDK.
 mv "$stage/go" "$stage/$version"
-mv "$stage/$version" "$sdk_parent/"
+if ! publish_error=$(mv "$stage/$version" "$sdk_parent/" 2>&1); then
+    is_installed || fail "could not publish SDK at $sdk: $publish_error"
+fi
 printf '%s\n' "$go_bin"

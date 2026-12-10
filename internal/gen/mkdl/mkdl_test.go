@@ -222,6 +222,7 @@ func TestVendorScriptPackages(t *testing.T) {
 // TestScriptDownload runs both generated launchers against a local server.
 // It checks that retries are bounded, a bad checksum leaves no SDK installed,
 // and a successful download prints only the Go binary path to stdout.
+// It also checks that concurrent shell downloads can share the same SDK.
 func TestScriptDownload(t *testing.T) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		t.Skip("the test fixture uses the Unix SDK layout (go/bin/go)")
@@ -268,6 +269,7 @@ func TestScriptDownload(t *testing.T) {
 				firstStatus  int
 				alwaysFail   bool
 				badDigest    bool
+				concurrent   bool
 				wantRequests int32
 				wantError    string
 			}{
@@ -275,12 +277,29 @@ func TestScriptDownload(t *testing.T) {
 				{name: "stops after three attempts", firstStatus: 503, alwaysFail: true, wantRequests: 3, wantError: "503"},
 				{name: "does not retry 404", firstStatus: 404, alwaysFail: true, wantRequests: 1, wantError: "404"},
 				{name: "does not retry a checksum mismatch", badDigest: true, wantRequests: 1, wantError: "SHA-256 mismatch"},
+				{name: "concurrent downloads share a completed install", concurrent: true, wantRequests: 2},
 			} {
+				if tt.concurrent && extension != "sh" {
+					continue
+				}
 				t.Run(tt.name, func(t *testing.T) {
 					t.Parallel()
 					var requests atomic.Int32
+					bothRequested := make(chan struct{})
 					server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-						if request := requests.Add(1); tt.firstStatus != 0 && (request == 1 || tt.alwaysFail) {
+						request := requests.Add(1)
+						if tt.concurrent {
+							// Both launchers must pass the initial SDK check before either can install.
+							if request == 2 {
+								close(bothRequested)
+							}
+							select {
+							case <-bothRequested:
+							case <-r.Context().Done():
+								return
+							}
+						}
+						if tt.firstStatus != 0 && (request == 1 || tt.alwaysFail) {
 							w.WriteHeader(tt.firstStatus)
 							return
 						}
@@ -322,37 +341,55 @@ func TestScriptDownload(t *testing.T) {
 					}
 					ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 					defer cancel()
-					cmd := exec.CommandContext(ctx, interpreter, args...)
-					cmd.Env = env
-					var stderr bytes.Buffer
-					cmd.Stderr = &stderr
-					stdout, err := cmd.Output()
-					if got := requests.Load(); got != tt.wantRequests {
-						t.Errorf("made %d requests, want %d\n%s", got, tt.wantRequests, stderr.String())
+					runs := 1
+					if tt.concurrent {
+						runs = 2
+					}
+					type downloadResult struct {
+						stdout, stderr string
+						err            error
+					}
+					results := make(chan downloadResult, runs)
+					for range runs {
+						go func() {
+							cmd := exec.CommandContext(ctx, interpreter, args...)
+							cmd.Env = env
+							var stderr bytes.Buffer
+							cmd.Stderr = &stderr
+							stdout, err := cmd.Output()
+							results <- downloadResult{string(stdout), stderr.String(), err}
+						}()
 					}
 					sdk := filepath.Join(dir, "sdk", version)
-					if tt.wantError == "" {
-						if err != nil || string(stdout) != filepath.Join(sdk, "bin", "go")+"\n" {
-							t.Fatalf("download: %v\nstdout: %q\nstderr: %s", err, stdout, stderr.String())
+					for range runs {
+						result := <-results
+						if tt.wantError == "" {
+							if result.err != nil || result.stdout != filepath.Join(sdk, "bin", "go")+"\n" {
+								t.Errorf("download: %v\nstdout: %q\nstderr: %s", result.err, result.stdout, result.stderr)
+							}
+							continue
 						}
-						if _, err := os.Stat(filepath.Join(sdk, ".unpacked-success")); err != nil {
-							t.Fatal(err)
+						if result.err == nil || result.stdout != "" || !strings.Contains(result.stderr, tt.wantError) ||
+							!strings.Contains(result.stderr, url) {
+							t.Fatalf("expected download failure containing %q and %s; got %v\nstdout: %q\nstderr: %s",
+								tt.wantError, url, result.err, result.stdout, result.stderr)
 						}
-						return
-					}
-					if err == nil || len(stdout) != 0 || !strings.Contains(stderr.String(), tt.wantError) ||
-						!strings.Contains(stderr.String(), url) {
-						t.Fatalf("expected download failure containing %q and %s; got %v\nstdout: %q\nstderr: %s",
-							tt.wantError, url, err, stdout, stderr.String())
-					}
-					if tt.badDigest {
-						for _, sum := range []string{digest, actual} {
-							if !strings.Contains(strings.ToLower(stderr.String()), sum) {
-								t.Errorf("checksum diagnostic does not contain %s: %s", sum, stderr.String())
+						if tt.badDigest {
+							for _, sum := range []string{digest, actual} {
+								if !strings.Contains(strings.ToLower(result.stderr), sum) {
+									t.Errorf("checksum diagnostic does not contain %s: %s", sum, result.stderr)
+								}
 							}
 						}
 					}
-					if _, err := os.Stat(sdk); !errors.Is(err, os.ErrNotExist) {
+					if got := requests.Load(); got != tt.wantRequests {
+						t.Errorf("made %d requests, want %d", got, tt.wantRequests)
+					}
+					if tt.wantError == "" {
+						if _, err := os.Stat(filepath.Join(sdk, ".unpacked-success")); err != nil {
+							t.Error(err)
+						}
+					} else if _, err := os.Stat(sdk); !errors.Is(err, os.ErrNotExist) {
 						t.Errorf("failed download left an SDK at %s: %v", sdk, err)
 					}
 				})

@@ -24,7 +24,6 @@ function Test-TransientNetworkError($exception) {
 }
 
 function Save-Archive($url, $archive) {
-    $ProgressPreference = 'SilentlyContinue'
     $timeouts = if ($PSVersionTable.PSVersion -ge '7.4') {
         @{ ConnectionTimeoutSeconds = 30; OperationTimeoutSeconds = 120 }
     } else {
@@ -94,7 +93,8 @@ try {
     $osName = if ($onWindows) { 'windows' } elseif ($IsLinux) { 'linux' } elseif ($IsMacOS) { 'darwin' } else {
         throw 'Unsupported operating system'
     }
-    $arch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture
+    $runtimeInformation = 'System.Runtime.InteropServices.RuntimeInformation' -as [type]
+    $arch = if ($runtimeInformation) { $runtimeInformation::OSArchitecture }
     if ($onWindows -and $null -eq $arch) {
         # Windows PowerShell may lack OSArchitecture. In this case, fall back,
         # and prefer the native architecture that Windows reports to an emulated
@@ -126,6 +126,7 @@ try {
     $stage = Join-Path $sdkParent ('.msgo.' + [guid]::NewGuid())
     [IO.Directory]::CreateDirectory($stage) | Out-Null
     try {
+        $ProgressPreference = 'SilentlyContinue'
         $archive = Join-Path $stage "archive.$extension"
         [Console]::Error.WriteLine("${commandName}: downloading $version for $platform")
         Save-Archive $url $archive
