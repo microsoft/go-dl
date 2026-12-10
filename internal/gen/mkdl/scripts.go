@@ -54,14 +54,20 @@ func generateScripts(pkgDir string, data packageTemplateData) error {
 		}
 
 		var marker bytes.Buffer
-		if err := scriptTemplates.ExecuteTemplate(&marker, "script.go.tmpl", name); err != nil {
+		markerData := struct {
+			Package, Filename string
+		}{
+			Package:  extension,
+			Filename: name,
+		}
+		if err := scriptTemplates.ExecuteTemplate(&marker, "script.go.tmpl", markerData); err != nil {
 			return fmt.Errorf("render script package %q: %w", scriptDir, err)
 		}
 		formatted, err := format.Source(marker.Bytes())
 		if err != nil {
 			return fmt.Errorf("format script package %q: %w", scriptDir, err)
 		}
-		if err := os.WriteFile(filepath.Join(scriptDir, "main.go"), formatted, 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(scriptDir, "embed.go"), formatted, 0o644); err != nil {
 			return fmt.Errorf("write script package %q: %w", scriptDir, err)
 		}
 	}

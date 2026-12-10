@@ -4,21 +4,12 @@
 
 // {{generatedNotice}}
 
-// This command embeds {{.}} for vendoring and accepts no arguments.
-package main
+// Package {{.Package}} provides {{.Filename}} for vendoring.
+package {{.Package}}
 
-import (
-	_ "embed"
-	"fmt"
-	"os"
-)
+import _ "embed"
 
-//go:embed {{.}}
+// Make "go mod vendor" fail if the script is missing by embedding it.
+//
+//go:embed {{.Filename}}
 var script []byte
-
-func main() {
-	if len(os.Args) > 1 {
-		fmt.Fprintln(os.Stderr, "this command does not accept arguments; run the vendored {{.}} script directly")
-		os.Exit(2)
-	}
-}

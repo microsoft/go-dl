@@ -66,9 +66,9 @@ func TestCalculateOutputs(t *testing.T) {
 			wantLive:     []string{},
 		},
 		{
-			name: "script emitters",
+			name: "script packages",
 			changedFiles: []string{
-				"latest/msgo/sh/main.go",
+				"latest/msgo/sh/embed.go",
 				"latest/msgo/ps1/msgo.ps1",
 			},
 			wantLive: []string{},
@@ -105,7 +105,7 @@ func TestChangedLivePackagesLimitsBulkChanges(t *testing.T) {
 		{Dir: "static/msgo1.12.0-1"},
 		{Dir: "latest/msgo/sh"},
 	}
-	changed := []string{old + "/main.go", "latest/msgo/main.go", "latest/msgo/sh/main.go"}
+	changed := []string{old + "/main.go", "latest/msgo/main.go", "latest/msgo/sh/embed.go"}
 	wantRecent := []string{"./latest/msgo"}
 	for revision := 1; revision <= liveTests.bulkThreshold-2; revision++ {
 		dir := fmt.Sprintf("static/msgo1.9.0-%d", revision)
@@ -114,7 +114,7 @@ func TestChangedLivePackagesLimitsBulkChanges(t *testing.T) {
 		wantRecent = append(wantRecent, "./"+dir)
 	}
 
-	t.Run("at the threshold plus an emitter", func(t *testing.T) {
+	t.Run("at the threshold plus a script package", func(t *testing.T) {
 		want := append([]string{"./" + old}, wantRecent...)
 		sort.Strings(want)
 		if got := changedLivePackages(changed, packages); !reflect.DeepEqual(got, want) {

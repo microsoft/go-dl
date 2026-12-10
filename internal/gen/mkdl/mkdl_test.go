@@ -172,8 +172,9 @@ func TestVendorScriptPackages(t *testing.T) {
 				return output
 			}
 			run("mod", "init", "example.test/bootstrap")
-			run("mod", "edit", "-require", module+"@v0.0.0", "-replace", module+"="+repoRoot,
-				"-tool", module+"/"+wrapper+tt.toolSuffix)
+			run("mod", "edit", "-replace", module+"="+repoRoot)
+			tool := module + "/" + wrapper + tt.toolSuffix
+			run("get", "-tool", tool+"@v0.0.0")
 			run("mod", "tidy")
 			run("mod", "vendor")
 
@@ -190,14 +191,15 @@ func TestVendorScriptPackages(t *testing.T) {
 				if _, err := os.Stat(filepath.Join(vendor, "internal", "version")); !errors.Is(err, os.ErrNotExist) {
 					t.Errorf("script package should not pull in the Go wrapper implementation, got %v", err)
 				}
-				tool := module + "/" + wrapper + tt.toolSuffix
-				if got := run("tool", tool); len(got) != 0 {
-					t.Errorf("go tool %s should produce no output, got %q", tool, got)
+				bin := t.TempDir()
+				t.Setenv("GOBIN", bin)
+				run("install", tool)
+				installed, err := os.ReadDir(bin)
+				if err != nil {
+					t.Fatal(err)
 				}
-				output, err := command("tool", tool, "--unused").CombinedOutput()
-				var exitErr *exec.ExitError
-				if !errors.As(err, &exitErr) || exitErr.ExitCode() != 2 || !strings.Contains(string(output), "does not accept arguments") {
-					t.Errorf("go tool %s should reject arguments with a usage error, got %v\n%s", tool, err, output)
+				if len(installed) != 0 {
+					t.Errorf("go install %s created executables in GOBIN: %v", tool, installed)
 				}
 			}
 		})
