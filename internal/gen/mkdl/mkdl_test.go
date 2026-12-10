@@ -222,7 +222,7 @@ func TestVendorScriptPackages(t *testing.T) {
 // TestScriptDownload runs both generated launchers against a local server.
 // It checks that retries are bounded, a bad checksum leaves no SDK installed,
 // and a successful download prints only the Go binary path to stdout.
-// It also checks that concurrent shell downloads can share the same SDK.
+// It also checks that concurrent downloads can share the same SDK.
 func TestScriptDownload(t *testing.T) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		t.Skip("the test fixture uses the Unix SDK layout (go/bin/go)")
@@ -279,9 +279,6 @@ func TestScriptDownload(t *testing.T) {
 				{name: "does not retry a checksum mismatch", badDigest: true, wantRequests: 1, wantError: "SHA-256 mismatch"},
 				{name: "concurrent downloads share a completed install", concurrent: true, wantRequests: 2},
 			} {
-				if tt.concurrent && extension != "sh" {
-					continue
-				}
 				t.Run(tt.name, func(t *testing.T) {
 					t.Parallel()
 					var requests atomic.Int32

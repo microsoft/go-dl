@@ -8,6 +8,11 @@ $ErrorActionPreference = 'Stop'
 $commandName = 'msgo1.25.10-1'
 $version = 'msgo1.25.10-1'
 
+function Test-SdkInstalled($sdk, $go) {
+    (Test-Path -LiteralPath "$sdk/.unpacked-success" -PathType Leaf) -and
+    (Test-Path -LiteralPath $go -PathType Leaf)
+}
+
 function Test-TransientNetworkError($exception) {
     for ($cause = $exception; $cause; $cause = $cause.InnerException) {
         if ($cause -is [Net.WebException] -and $cause.Status -in @(
@@ -58,11 +63,8 @@ try {
     $onWindows = [Environment]::OSVersion.Platform -eq 'Win32NT'
     $binary = if ($onWindows) { 'bin/go.exe' } else { 'bin/go' }
     $go = Join-Path $sdk $binary
-    $installed = (Test-Path -LiteralPath "$sdk/.unpacked-success" -PathType Leaf) -and
-                 (Test-Path -LiteralPath $go -PathType Leaf)
-
     if ($args.Count -ne 1 -or $args[0] -cne 'download') {
-        if (-not $installed) {
+        if (-not (Test-SdkInstalled $sdk $go)) {
             throw "Not installed at $sdk; rerun this script with 'download'"
         }
         $oldGoRoot = $env:GOROOT
@@ -82,7 +84,7 @@ try {
         }
     }
 
-    if ($installed) {
+    if (Test-SdkInstalled $sdk $go) {
         $go
         exit 0
     }
@@ -145,7 +147,13 @@ try {
             throw "Archive does not contain go/$binary"
         }
         [IO.File]::WriteAllText("$stagedGo/.unpacked-success", '')
-        [IO.Directory]::Move($stagedGo, $sdk)
+        try {
+            [IO.Directory]::Move($stagedGo, $sdk)
+        } catch [IO.IOException] {
+            if (-not (Test-SdkInstalled $sdk $go)) {
+                throw
+            }
+        }
     } finally {
         [IO.Directory]::Delete($stage, $true)
     }
