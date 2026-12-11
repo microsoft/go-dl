@@ -5,7 +5,7 @@
 Use this project to install and run a specific version of the [Microsoft build of Go](https://github.com/microsoft/go).
 
 - [Install using Go](#install-using-go) to use a Go wrapper.
-- [Install without Go](#install-without-go) to run a shell or PowerShell script on a machine without Go.
+- [Install using bootstrap scripts](#install-using-bootstrap-scripts) for CI runners and other machines without Go.
 
 ## Install using Go
 
@@ -30,64 +30,83 @@ msgo version
 msgo test ./...
 ```
 
-## Install without Go
+### Update a Go wrapper
 
-Each wrapper has two optional script packages: `/sh` for shell and `/ps1` for PowerShell.
-You need Go to vendor or update the scripts, but not to run them once they're checked in.
+A wrapper installed with `go install` does not update itself when its package points to a newer Microsoft build of Go.
+Run the same `go install ...@latest` command again to replace the installed wrapper.
 
-- For Linux and macOS: a POSIX-compliant shell script, compatible with `sh`, `bash`, and similar shells. Dependencies:
-    - `curl`
-    - `tar` with gzip support
-    - Either `sha256sum` or `shasum`
-    - Other system utilities: `uname`, `mkdir`, `mktemp`, `touch`, `mv`, and `rm`
-- For Windows, Linux, and macOS: a PowerShell script. Dependencies:
-    - Windows: Windows PowerShell or PowerShell 7; no external archive tool is required.
-    - Linux and macOS: PowerShell 7 and `tar` with gzip support.
+## Install using bootstrap scripts
 
-We recommend keeping the bootstrap scripts in a separate Go module so you don't have to vendor your application's dependencies.
-Create an `eng/bootstrap` directory and run these commands from it.
-Use your own module path in `go mod init` and omit the `go get -tool` command for any script you don't need.
-
-```console
-go mod init example.com/myproject/eng/bootstrap
-go get -tool github.com/microsoft/go-dl/latest/msgo/sh@latest
-go get -tool github.com/microsoft/go-dl/latest/msgo/ps1@latest
-go mod vendor
-```
-
-From `eng/bootstrap`, use the scripts as you would use a wrapper.
-The `download` command verifies and installs the pinned toolset, then prints the absolute path to the `go` binary.
-The `version` command passes through to the installed `go` binary.
+This module also provides shell and PowerShell scripts that work like the Go wrapper but don't require an existing Go installation.
+For a one-off install, download [msgo.sh](./latest/msgo/sh/msgo.sh) or [msgo.ps1](./latest/msgo/ps1/msgo.ps1) and run it from the directory where you saved it:
 
 ```sh
-sh vendor/github.com/microsoft/go-dl/latest/msgo/sh/msgo.sh download
-sh vendor/github.com/microsoft/go-dl/latest/msgo/sh/msgo.sh version
+sh msgo.sh download
+sh msgo.sh version
 ```
 
 From a Windows PowerShell or PowerShell 7 session:
 
 ```powershell
-./vendor/github.com/microsoft/go-dl/latest/msgo/ps1/msgo.ps1 download
-./vendor/github.com/microsoft/go-dl/latest/msgo/ps1/msgo.ps1 version
+./msgo.ps1 download
+./msgo.ps1 version
 ```
 
-Commit `go.mod`, `go.sum`, and the `vendor` directory under `eng/bootstrap`.
-This allows you to use the scripts on machines without Go, such as CI/CD runners.
+The `download` command verifies and installs the pinned toolset, then prints the absolute path to the `go` binary.
+The `version` command passes through to the installed `go` binary.
 
-> [!WARNING]
-> A `.sh` script can't have CRLF line endings, so make sure Git checks it out with LF line endings.
-> See [`.gitattributes`](./.gitattributes) for an example.
+The shell script is for Linux and macOS.
+It's a POSIX-compliant shell script, compatible with `sh`, `bash`, and similar shells.
+It depends on these utilities being present:
 
-> [!TIP]
-> If you run these commands by hand often, copy the [example launchers](./doc/script-launchers) next to your `vendor` directory so you don't have to type the full path each time.
->
-> If you only call the scripts from CI/CD, you can put the full path in the workflow and skip the launchers.
+- `curl`
+- `tar` with gzip support
+- Either `sha256sum` or `shasum`
+- Other system utilities: `uname`, `mkdir`, `mktemp`, `touch`, `mv`, and `rm`
+
+The PowerShell script is for Windows, Linux, and macOS.
+It depends on these utilities being present:
+
+- PowerShell 7 or Windows PowerShell
+- Linux and macOS only: `tar` with gzip support
 
 After bootstrapping Go with a script, you can use the installed `go` binary to [install Go wrappers](#install-using-go) for other versions.
 
-### Update the bootstrap scripts
+### Committing to a repository for CI
 
-To update manually, rerun the `go get -tool` and `go mod vendor` commands from `eng/bootstrap`.
+For CI runners, we recommend checking the scripts into your repository and keeping them up to date with a dependency updater.
+Use a separate Go module so you don't have to vendor your application's dependencies.
+
+You need Go to prepare or update the scripts, but not to run them.
+
+From your repository root, run the following command to vendor both `msgo` script packages in `internal/go-bootstrap`.
+Include as many `-p` flags as needed for the scripts you want to vendor.
+
+```console
+go run github.com/microsoft/go-dl/cmd/ms-go-dl-setup-scripts@latest -p latest/msgo/sh -p latest/msgo/ps1 internal/go-bootstrap
+```
+
+Review and commit all files under `internal/go-bootstrap`, including `vendor`.
+
+Use the generated launchers in your CI workflow:
+
+```sh
+./internal/go-bootstrap/msgo.sh download
+./internal/go-bootstrap/msgo.sh version
+```
+
+From a Windows PowerShell or PowerShell 7 session:
+
+```powershell
+./internal/go-bootstrap/msgo.ps1 download
+./internal/go-bootstrap/msgo.ps1 version
+```
+
+> [!NOTE]
+> The `ms-go-dl-setup-scripts` utility generates launcher scripts like `msgo.sh` in the root of the module.
+> You can also call the vendored scripts directly, for example with `sh internal/go-bootstrap/vendor/github.com/microsoft/go-dl/latest/msgo/sh/msgo.sh download`.
+>
+> To change which scripts you vendor and regenerate the launchers, delete the existing launchers then rerun the setup command with `-f` and the new `-p` flags.
 
 To configure Dependabot, add a `gomod` entry for the bootstrap module in `.github/dependabot.yml`:
 
@@ -95,23 +114,17 @@ To configure Dependabot, add a `gomod` entry for the bootstrap module in `.githu
 version: 2
 updates:
   - package-ecosystem: gomod
-    directory: /eng/bootstrap
+    directory: /internal/go-bootstrap
     schedule:
       interval: weekly
-    allow:
-      - dependency-name: github.com/microsoft/go-dl
-        dependency-type: indirect
 ```
 
-> [!NOTE]
-> Go records the tool-only requirement as `// indirect`, and Dependabot skips it by default.
-> The `allow` rule opts in to update `go-dl` without opting in other indirect dependencies.
->
-> See [dependabot/dependabot-core#12050](https://github.com/dependabot/dependabot-core/issues/12050), tracking default support for Go tool dependencies.
+To update manually, run these commands from `internal/go-bootstrap`:
 
-> [!NOTE]
-> The above instructions are our recommendation for managing the scripts and keeping them up to date.
-> If you already vendor your application module or prefer to use Dependabot without an `allow` rule, see [Script bootstrap alternatives](./doc/script-bootstrap-alternatives.md).
+```console
+go get github.com/microsoft/go-dl@latest
+go mod vendor
+```
 
 ## What version should I use?
 
@@ -120,22 +133,6 @@ Most people should use `msgo`, which installs the latest version of the latest m
 You may want to use an alternative package path depending on your scenario.
 See [What version should I use?](https://github.com/microsoft/go/blob/microsoft/main/eng/doc/MigrationGuide.md#what-version-should-i-use) for help choosing.
 Also see [Wrapper versions](./VERSIONS.md) for other release channels and exact-version wrappers.
-
-## Update a wrapper
-
-A wrapper installed with `go install` does not update itself when its package points to a newer Microsoft build of Go.
-Run the same `go install ...@latest` command again to replace the installed wrapper.
-
-For a project-managed tool, you can record the wrapper package as a tool dependency in `go.mod` and run it without an `@version` suffix:
-
-```console
-go run github.com/microsoft/go-dl/latest/msgo download
-```
-
-Without an `@version` suffix, Go uses the go-dl module version selected by `go.mod`.
-Dependency update tools such as Dependabot can then propose go-dl updates through the usual `go.mod` and `go.sum` changes.
-If your project's CI uses the wrapper to build and test, the dependency-update pull request exercises the new Microsoft build of Go before merge.
-This can catch toolset update breaks and prevent them from affecting the target branch.
 
 ## Support
 
