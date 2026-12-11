@@ -1,5 +1,16 @@
-# Default: normalize text files to LF in the repo and on checkout.
+# Normalize text files to LF in the repo and on checkout.
+# This keeps shell scripts runnable even when core.autocrlf would use CRLF.
 * text=auto eol=lf
+
+# To enforce LF only for shell scripts in your repo, use this rule instead:
+# *.sh text eol=lf
+
+# We use "*" rather than "*.sh" so that checking out other files, like test
+# data, is also more consistent across platforms.
+
+# ------------------------------------------------------------------------------
+
+# The following lines are specific to the microsoft/go-dl infrastructure.
 
 # Mark automatically updated files as generated.
 internal/gen/db/go*/*.assets.json linguist-generated=true
