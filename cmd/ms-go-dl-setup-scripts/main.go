@@ -1,0 +1,241 @@
+// Copyright (c) Microsoft Corporation.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package main
+
+import (
+	"bytes"
+	"embed"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"strings"
+	"text/template"
+)
+
+const goDLModule = "github.com/microsoft/go-dl"
+
+//go:embed launcher.sh.tmpl launcher.ps1.tmpl
+var launcherTemplatesFS embed.FS
+
+var launcherTemplates = template.Must(template.ParseFS(launcherTemplatesFS, "launcher.*.tmpl"))
+
+type options struct {
+	dir      string
+	packages []string
+	force    bool
+}
+
+func main() {
+	opts, err := parseArgs(flag.CommandLine, os.Args[1:])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		flag.CommandLine.Usage()
+		os.Exit(2)
+	}
+
+	log.SetFlags(0)
+	log.SetPrefix("ms-go-dl-setup-scripts: ")
+	if err := setup(opts); err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("Vendored the selected packages in %s.\n", opts.dir)
+}
+
+func parseArgs(flags *flag.FlagSet, args []string) (options, error) {
+	var opts options
+	flags.Usage = func() {
+		fmt.Fprintln(flags.Output(), "Usage: ms-go-dl-setup-scripts [-f] -p package [-p package]... <target>")
+		flags.PrintDefaults()
+	}
+	flags.BoolVar(&opts.force, "f", false, "overwrite generated files in an existing target directory")
+	flags.Func("p", "package to vendor, such as latest/msgo/sh or its full import path (required, repeatable)", func(pkg string) error {
+		if strings.TrimSpace(pkg) == "" {
+			return fmt.Errorf("package must not be empty")
+		}
+		if strings.HasPrefix(pkg, "latest/") || strings.HasPrefix(pkg, "static/") {
+			pkg = goDLModule + "/" + pkg
+		}
+		opts.packages = append(opts.packages, pkg)
+		return nil
+	})
+	if err := flags.Parse(args); err != nil {
+		return options{}, err
+	}
+	if flags.NArg() != 1 || flags.Arg(0) == "" {
+		return options{}, fmt.Errorf("expected exactly one target path")
+	}
+	if len(opts.packages) == 0 {
+		return options{}, fmt.Errorf("specify at least one package with -p")
+	}
+	opts.dir = filepath.Clean(flags.Arg(0))
+	return opts, nil
+}
+
+func setup(opts options) (err error) {
+	dir := opts.dir
+	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
+		return err
+	}
+	if mkdirErr := os.Mkdir(dir, 0o755); mkdirErr != nil {
+		if !errors.Is(mkdirErr, os.ErrExist) {
+			return mkdirErr
+		}
+		if !opts.force {
+			return fmt.Errorf("%w (use -f to overwrite generated files)", mkdirErr)
+		}
+		info, err := os.Lstat(dir)
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("%s is not a directory", dir)
+		}
+	} else {
+		defer func() {
+			if err != nil {
+				if cleanupErr := os.RemoveAll(dir); cleanupErr != nil {
+					err = fmt.Errorf("%w; removing incomplete bootstrap module: %v", err, cleanupErr)
+				}
+			}
+		}()
+	}
+
+	hasGoMod, err := regularFileExists(filepath.Join(dir, "go.mod"))
+	if err != nil {
+		return err
+	}
+	if _, err := regularFileExists(filepath.Join(dir, "go.sum")); err != nil {
+		return err
+	}
+	if err := writeTools(dir, opts.packages); err != nil {
+		return err
+	}
+	if !hasGoMod {
+		modulePath, err := bootstrapModulePath(dir)
+		if err != nil {
+			return err
+		}
+		if err := runGo(dir, os.Stdout, "mod", "init", modulePath); err != nil {
+			return err
+		}
+	}
+	if err := runGo(dir, os.Stdout, "mod", "tidy"); err != nil {
+		return err
+	}
+	if err := runGo(dir, os.Stdout, "mod", "vendor"); err != nil {
+		return err
+	}
+	if err := writeLaunchers(dir, opts.packages); err != nil {
+		return err
+	}
+	const gitAttributes = "# Keep shell scripts runnable even when core.autocrlf would use CRLF.\n*.sh text eol=lf\n"
+	return writeGeneratedFile(filepath.Join(dir, ".gitattributes"), []byte(gitAttributes), 0o644)
+}
+
+func writeTools(dir string, packages []string) error {
+	var tools strings.Builder
+	tools.WriteString("//go:build tools\n\npackage tools\n\nimport (\n")
+	for _, pkg := range packages {
+		fmt.Fprintf(&tools, "\t_ %q\n", pkg)
+	}
+	tools.WriteString(")\n")
+	return writeGeneratedFile(filepath.Join(dir, "tools.go"), []byte(tools.String()), 0o644)
+}
+
+func regularFileExists(file string) (bool, error) {
+	info, err := os.Lstat(file)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() {
+		return false, fmt.Errorf("%s is not a regular file", file)
+	}
+	return true, nil
+}
+
+func writeGeneratedFile(file string, contents []byte, mode os.FileMode) error {
+	exists, err := regularFileExists(file)
+	if err != nil {
+		return err
+	}
+	if exists {
+		if err := os.Remove(file); err != nil {
+			return err
+		}
+	}
+	return os.WriteFile(file, contents, mode)
+}
+
+func writeLaunchers(dir string, packages []string) error {
+	for _, pkg := range packages {
+		if !strings.HasPrefix(pkg, goDLModule+"/") {
+			continue
+		}
+		parts := strings.Split(strings.TrimPrefix(pkg, goDLModule+"/"), "/")
+		if len(parts) != 3 || (parts[0] != "latest" && parts[0] != "static") {
+			continue
+		}
+		ext := parts[2]
+		mode := os.FileMode(0o644)
+		switch ext {
+		case "sh":
+			mode = 0o755
+		case "ps1":
+		default:
+			continue
+		}
+
+		name := parts[1] + "." + ext
+		vendoredPath := path.Join("vendor", pkg, name)
+		if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(vendoredPath))); err != nil {
+			return fmt.Errorf("cannot create launcher %s: %w", name, err)
+		}
+		var launcher bytes.Buffer
+		data := struct{ VendoredPath string }{VendoredPath: vendoredPath}
+		if err := launcherTemplates.ExecuteTemplate(&launcher, "launcher."+ext+".tmpl", data); err != nil {
+			return fmt.Errorf("render launcher %s: %w", name, err)
+		}
+		if err := writeGeneratedFile(filepath.Join(dir, name), launcher.Bytes(), mode); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func bootstrapModulePath(dir string) (string, error) {
+	var out strings.Builder
+	if err := runGo(dir, &out, "list", "-mod=readonly", "-m", "-f", "{{.GoMod}}"); err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(out.String()) == "" {
+		return "example.com/bootstrap", nil
+	}
+	out.Reset()
+	if err := runGo(dir, &out, "list", "-mod=readonly", "-find", "-tags=tools", "."); err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(out.String()), nil
+}
+
+func runGo(dir string, stdout io.Writer, args ...string) error {
+	cmd := exec.Command("go", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GOWORK=off")
+	cmd.Stdout = stdout
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("go %s: %w", strings.Join(args, " "), err)
+	}
+	return nil
+}

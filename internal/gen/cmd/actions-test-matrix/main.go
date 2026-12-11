@@ -245,7 +245,7 @@ func changedLivePackages(changedFiles []string, packages []packageInfo) []string
 			series[release] = struct{}{}
 		}
 	}
-	// Match files in existing downloader packages, not nested script emitters.
+	// Match files in existing downloader packages, not nested script packages.
 	for _, file := range changedFiles {
 		dir := path.Dir(file)
 		if _, ok := available[dir]; ok {
