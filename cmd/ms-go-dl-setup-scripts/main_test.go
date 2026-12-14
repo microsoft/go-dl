@@ -19,6 +19,8 @@ import (
 	"testing"
 )
 
+// TestSetup verifies that a standalone module vendors only the requested scripts
+// and generates usable launchers, so CI can run the checked-in scripts directly.
 func TestSetup(t *testing.T) {
 	const sh = "latest/msgo/sh/msgo.sh"
 	const ps1 = "latest/msgo/ps1/msgo.ps1"
@@ -33,11 +35,13 @@ func TestSetup(t *testing.T) {
 		existingDir bool
 	}{
 		{
+			// Cover the simplest invocation so users need not spell out the module path.
 			name:        "one package by shorthand",
 			packageArgs: []string{"-p", "latest/msgo/sh"},
 			wantScripts: map[string]bool{sh: true},
 		},
 		{
+			// Mix path forms and script types so one invocation can serve both kinds of CI runner.
 			name: "mixed shorthand and full paths",
 			packageArgs: []string{
 				"-p", "github.com/microsoft/go-dl/latest/msgo/ps1",
@@ -46,6 +50,7 @@ func TestSetup(t *testing.T) {
 			wantScripts: map[string]bool{ps1: true, pinned: true},
 		},
 		{
+			// An existing directory is not necessarily a module; -f must still initialize it.
 			name:        "force in an existing directory without a module",
 			packageArgs: []string{"-f", "-p", "latest/msgo/sh"},
 			wantScripts: map[string]bool{sh: true},
@@ -108,6 +113,8 @@ func TestSetup(t *testing.T) {
 	}
 }
 
+// TestSetupForceReplacesGeneratedFiles checks that -f updates the selected
+// scripts without changing unselected launchers or churning an unchanged dependency pin.
 func TestSetupForceReplacesGeneratedFiles(t *testing.T) {
 	const oldScript = "latest/msgo/ps1/msgo.ps1"
 	const newScript = "latest/msgo/sh/msgo.sh"
@@ -172,6 +179,8 @@ func TestSetupForceReplacesGeneratedFiles(t *testing.T) {
 	}
 }
 
+// TestSetupUsesEnclosingModulePath checks that setup derives the nested module's
+// path from the enclosing module without modifying the application's go.mod.
 func TestSetupUsesEnclosingModulePath(t *testing.T) {
 	setGoEnv(t, scriptProxy(t, []string{"latest/msgo/sh/msgo.sh"}))
 	parent := t.TempDir()
@@ -192,6 +201,8 @@ func TestSetupUsesEnclosingModulePath(t *testing.T) {
 	}
 }
 
+// TestSetupPreservesShellLineEndings checks a Git checkout with core.autocrlf
+// enabled, so automatic CRLF conversion cannot break scripts on Unix CI runners.
 func TestSetupPreservesShellLineEndings(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("Git is required to test checkout line endings")
@@ -223,10 +234,121 @@ func TestSetupPreservesShellLineEndings(t *testing.T) {
 	}
 }
 
+// TestSetupStage checks the real Git index with file mode detection disabled.
+// This guards against staging by default, picking up unrelated files, or
+// checking out a non-executable launcher on Unix after staging on Windows.
+func TestSetupStage(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("Git is required to test staging")
+	}
+	const sh = "latest/msgo/sh/msgo.sh"
+	const ps1 = "latest/msgo/ps1/msgo.ps1"
+	setGoEnv(t, scriptProxy(t, []string{sh, ps1}))
+	root := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", root}, args...)...)
+		output, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, output)
+		}
+		return string(output)
+	}
+	git("init", "--template=", "-q")
+	git("config", "core.filemode", "false")
+	bootstrap := "eng/team's [bootstrap]"
+	dir := filepath.Join(root, filepath.FromSlash(bootstrap))
+	args := []string{"-p", "latest/msgo/sh", "-p", "latest/msgo/ps1", dir}
+	runSetup := func(args []string) {
+		t.Helper()
+		opts, err := parseArgs(flag.NewFlagSet("ms-go-dl-setup-scripts", flag.ContinueOnError), args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := setup(opts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runSetup(args)
+	if got := git("ls-files"); got != "" {
+		t.Fatalf("setup without -stage unexpectedly staged:\n%s", got)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("unrelated\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runSetup(append([]string{"-f", "-stage"}, args...))
+
+	for _, file := range []struct{ name, mode string }{
+		{".gitattributes", "100644"},
+		{"go.mod", "100644"},
+		{"go.sum", "100644"},
+		{"tools.go", "100644"},
+		{"msgo.sh", "100755"},
+		{"msgo.ps1", "100644"},
+		{"vendor/modules.txt", "100644"},
+		{"vendor/" + goDLModule + "/" + sh, "100644"},
+		{"vendor/" + goDLModule + "/" + ps1, "100644"},
+	} {
+		if got := git("--literal-pathspecs", "ls-files", "--stage", "--", bootstrap+"/"+file.name); !strings.HasPrefix(got, file.mode+" ") {
+			t.Errorf("staged %s = %q, want mode %s", file.name, got, file.mode)
+		}
+	}
+	if got := git("--literal-pathspecs", "ls-files", "--", bootstrap+"/notes.txt"); got != "" {
+		t.Errorf("setup staged an unrelated file: %s", got)
+	}
+
+	// Switch to a standard library package so the old vendor directory must be staged as deleted.
+	runSetup([]string{"-f", "-stage", "-p", "fmt", dir})
+	if got := git("--literal-pathspecs", "ls-files", "--", bootstrap+"/vendor"); got != "" {
+		t.Errorf("setup did not stage removal of the old vendor directory:\n%s", got)
+	}
+}
+
+// TestSetupStageFailureKeepsGeneratedFiles checks that setup reports a Git
+// failure without discarding generated files that users can stage manually.
+func TestSetupStageFailureKeepsGeneratedFiles(t *testing.T) {
+	setGoEnv(t, "off")
+	root := t.TempDir()
+	t.Setenv("GIT_DIR", filepath.Join(root, "nonexistent.git"))
+	dir := filepath.Join(root, "bootstrap")
+	if err := setup(options{dir: dir, packages: []string{"fmt"}, stage: true}); err == nil {
+		t.Fatal("setup with an invalid Git directory succeeded")
+	}
+	readFile(t, filepath.Join(dir, "go.mod"))
+	readFile(t, filepath.Join(dir, ".gitattributes"))
+}
+
+// TestShellLauncherWarning checks when the Windows hint appears and how it
+// quotes paths, so users can paste the fallback even with apostrophes or
+// Git glob characters in the target directory name.
+func TestShellLauncherWarning(t *testing.T) {
+	dir := filepath.Join("eng", "team's [bootstrap]", "\u2018dev\u2019")
+	launchers := []string{"msgo.sh", "msgo-previous.sh"}
+	warning := shellLauncherWarning("windows", dir, launchers)
+	if !strings.Contains(warning, "-stage") {
+		t.Errorf("Windows warning does not mention -stage: %q", warning)
+	}
+	const want = "  git --literal-pathspecs add --chmod=+x -- 'eng/team''s [bootstrap]/\u2018\u2018dev\u2019\u2019/msgo.sh' 'eng/team''s [bootstrap]/\u2018\u2018dev\u2019\u2019/msgo-previous.sh'"
+	if !strings.HasSuffix(warning, "\n"+want) {
+		t.Errorf("Windows warning = %q, want command %q", warning, want)
+	}
+	if warning := shellLauncherWarning("windows", dir, nil); warning != "" {
+		t.Errorf("unexpected warning without shell launchers: %q", warning)
+	}
+	if warning := shellLauncherWarning("linux", dir, launchers); warning != "" {
+		t.Errorf("unexpected warning on Linux: %q", warning)
+	}
+}
+
+// TestParseArgsRequiresOneTarget checks that setup rejects ambiguous or missing
+// destinations instead of risking writes to an unintended directory.
 func TestParseArgsRequiresOneTarget(t *testing.T) {
 	for _, args := range [][]string{
+		// An omitted target must not default to the working directory.
 		{"-p", "github.com/microsoft/go-dl/latest/msgo/sh"},
+		// A second target must not be silently ignored.
 		{"-p", "github.com/microsoft/go-dl/latest/msgo/sh", "first", "second"},
+		// An explicitly empty target must not be cleaned to ".".
 		{"-p", "github.com/microsoft/go-dl/latest/msgo/sh", ""},
 	} {
 		if _, err := parseArgs(flag.NewFlagSet("ms-go-dl-setup-scripts", flag.ContinueOnError), args); err == nil {
@@ -235,6 +357,8 @@ func TestParseArgsRequiresOneTarget(t *testing.T) {
 	}
 }
 
+// TestParseArgsRequiresPackages checks for a clear missing-package error so
+// users who forget -p get guidance instead of an empty bootstrap module.
 func TestParseArgsRequiresPackages(t *testing.T) {
 	_, err := parseArgs(flag.NewFlagSet("ms-go-dl-setup-scripts", flag.ContinueOnError), []string{"bootstrap"})
 	if err == nil || !strings.Contains(err.Error(), "at least one package with -p") {
@@ -242,6 +366,8 @@ func TestParseArgsRequiresPackages(t *testing.T) {
 	}
 }
 
+// TestSetupPreservesExistingModule checks that setup refuses an existing target
+// without -f, protecting the module's metadata from accidental changes.
 func TestSetupPreservesExistingModule(t *testing.T) {
 	dir := t.TempDir()
 	goMod := filepath.Join(dir, "go.mod")
@@ -257,6 +383,8 @@ func TestSetupPreservesExistingModule(t *testing.T) {
 	}
 }
 
+// TestSetupRemovesIncompleteModule checks that a dependency resolution failure
+// leaves no partial target that would block a retry without -f.
 func TestSetupRemovesIncompleteModule(t *testing.T) {
 	setGoEnv(t, "off")
 	dir := filepath.Join(t.TempDir(), "eng", "bootstrap")

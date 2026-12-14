@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"text/template"
 )
@@ -31,6 +32,7 @@ type options struct {
 	dir      string
 	packages []string
 	force    bool
+	stage    bool
 }
 
 func main() {
@@ -47,15 +49,19 @@ func main() {
 		log.Fatal(err)
 	}
 	fmt.Printf("Vendored the selected packages in %s.\n", opts.dir)
+	if opts.stage {
+		fmt.Println("Staged the bootstrap files in Git.")
+	}
 }
 
 func parseArgs(flags *flag.FlagSet, args []string) (options, error) {
 	var opts options
 	flags.Usage = func() {
-		fmt.Fprintln(flags.Output(), "Usage: ms-go-dl-setup-scripts [-f] -p package [-p package]... <target>")
+		fmt.Fprintln(flags.Output(), "Usage: ms-go-dl-setup-scripts [-f] [-stage] -p package [-p package]... <target>")
 		flags.PrintDefaults()
 	}
 	flags.BoolVar(&opts.force, "f", false, "overwrite generated files in an existing target directory")
+	flags.BoolVar(&opts.stage, "stage", false, "stage the bootstrap files in Git and mark shell launchers executable")
 	flags.Func("p", "package to vendor, such as latest/msgo/sh or its full import path (required, repeatable)", func(pkg string) error {
 		if strings.TrimSpace(pkg) == "" {
 			return fmt.Errorf("package must not be empty")
@@ -81,6 +87,7 @@ func parseArgs(flags *flag.FlagSet, args []string) (options, error) {
 
 func setup(opts options) (err error) {
 	dir := opts.dir
+	generated := false
 	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
 		return err
 	}
@@ -100,7 +107,7 @@ func setup(opts options) (err error) {
 		}
 	} else {
 		defer func() {
-			if err != nil {
+			if err != nil && !generated {
 				if cleanupErr := os.RemoveAll(dir); cleanupErr != nil {
 					err = fmt.Errorf("%w; removing incomplete bootstrap module: %v", err, cleanupErr)
 				}
@@ -133,11 +140,29 @@ func setup(opts options) (err error) {
 	if err := runGo(dir, os.Stdout, "mod", "vendor"); err != nil {
 		return err
 	}
-	if err := writeLaunchers(dir, opts.packages); err != nil {
+	launchers, err := writeLaunchers(dir, opts.packages)
+	if err != nil {
 		return err
 	}
 	const gitAttributes = "# Keep shell scripts runnable even when core.autocrlf would use CRLF.\n*.sh text eol=lf\n"
-	return writeGeneratedFile(filepath.Join(dir, ".gitattributes"), []byte(gitAttributes), 0o644)
+	if err := writeGeneratedFile(filepath.Join(dir, ".gitattributes"), []byte(gitAttributes), 0o644); err != nil {
+		return err
+	}
+	generated = true
+
+	var shellLaunchers []string
+	for _, launcher := range launchers {
+		if filepath.Ext(launcher) == ".sh" {
+			shellLaunchers = append(shellLaunchers, launcher)
+		}
+	}
+	if opts.stage {
+		return stageBootstrapFiles(dir, launchers, shellLaunchers)
+	}
+	if warning := shellLauncherWarning(runtime.GOOS, dir, shellLaunchers); warning != "" {
+		fmt.Fprintln(os.Stderr, warning)
+	}
+	return nil
 }
 
 func writeTools(dir string, packages []string) error {
@@ -177,7 +202,8 @@ func writeGeneratedFile(file string, contents []byte, mode os.FileMode) error {
 	return os.WriteFile(file, contents, mode)
 }
 
-func writeLaunchers(dir string, packages []string) error {
+func writeLaunchers(dir string, packages []string) ([]string, error) {
+	var launchers []string
 	for _, pkg := range packages {
 		if !strings.HasPrefix(pkg, goDLModule+"/") {
 			continue
@@ -199,18 +225,83 @@ func writeLaunchers(dir string, packages []string) error {
 		name := parts[1] + "." + ext
 		vendoredPath := path.Join("vendor", pkg, name)
 		if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(vendoredPath))); err != nil {
-			return fmt.Errorf("cannot create launcher %s: %w", name, err)
+			return nil, fmt.Errorf("cannot create launcher %s: %w", name, err)
 		}
 		var launcher bytes.Buffer
 		data := struct{ VendoredPath string }{VendoredPath: vendoredPath}
 		if err := launcherTemplates.ExecuteTemplate(&launcher, "launcher."+ext+".tmpl", data); err != nil {
-			return fmt.Errorf("render launcher %s: %w", name, err)
+			return nil, fmt.Errorf("render launcher %s: %w", name, err)
 		}
-		if err := writeGeneratedFile(filepath.Join(dir, name), launcher.Bytes(), mode); err != nil {
+		launcherPath := filepath.Join(dir, name)
+		if err := writeGeneratedFile(launcherPath, launcher.Bytes(), mode); err != nil {
+			return nil, err
+		}
+		launchers = append(launchers, name)
+	}
+	return launchers, nil
+}
+
+// stageBootstrapFiles stages the generated bootstrap files in Git.
+// launchers includes every generated launcher; shellLaunchers is the subset
+// to mark executable in the Git index.
+func stageBootstrapFiles(dir string, launchers, shellLaunchers []string) error {
+	files := append([]string{".gitattributes", "go.mod", "tools.go"}, launchers...)
+	for _, name := range []string{"go.sum", "vendor"} {
+		_, err := os.Stat(filepath.Join(dir, name))
+		if err == nil {
+			files = append(files, name)
+			continue
+		}
+		if !errors.Is(err, os.ErrNotExist) {
 			return err
+		}
+		// These paths can disappear during regeneration. Stage deletions if Git tracks them.
+		tracked, err := runGit(dir, "ls-files", "--", name)
+		if err != nil {
+			return fmt.Errorf("check whether Git tracks %s: %w", name, err)
+		}
+		if len(tracked) != 0 {
+			files = append(files, name)
+		}
+	}
+	if _, err := runGit(dir, append([]string{"add", "-A", "--"}, files...)...); err != nil {
+		return fmt.Errorf("stage bootstrap files: %w", err)
+	}
+	if len(shellLaunchers) != 0 {
+		if _, err := runGit(dir, append([]string{"add", "--chmod=+x", "--"}, shellLaunchers...)...); err != nil {
+			return fmt.Errorf("mark staged shell launchers executable: %w", err)
 		}
 	}
 	return nil
+}
+
+func runGit(dir string, args ...string) ([]byte, error) {
+	cmd := exec.Command("git", append([]string{"--literal-pathspecs"}, args...)...)
+	cmd.Dir = dir
+	cmd.Stderr = os.Stderr
+	return cmd.Output()
+}
+
+func shellLauncherWarning(goos, dir string, launchers []string) string {
+	if goos != "windows" || len(launchers) == 0 {
+		return ""
+	}
+	var warning strings.Builder
+	warning.WriteString(`warning: Windows cannot set Unix executable bits.
+Use -stage when running setup (or rerun with -f -stage) to stage the bootstrap
+files and mark shell launchers executable in Git.
+
+To set the executable bit manually, run this PowerShell command from the same
+directory where you ran setup:
+
+`)
+	warning.WriteString("  git --literal-pathspecs add --chmod=+x --")
+	// Double straight and curly apostrophes so paths stay literal when pasted into PowerShell.
+	escapeQuotes := strings.NewReplacer("'", "''", "\u2018", "\u2018\u2018", "\u2019", "\u2019\u2019")
+	for _, launcher := range launchers {
+		fmt.Fprintf(&warning, " '%s'", escapeQuotes.Replace(filepath.ToSlash(filepath.Join(dir, launcher))))
+	}
+	return warning.String()
 }
 
 func bootstrapModulePath(dir string) (string, error) {
