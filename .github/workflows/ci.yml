@@ -76,7 +76,7 @@ jobs:
       - name: Test
         run: go test ./...
 
-  # Test directly changed Go downloaders in isolation at both Go versions, excluding script emitters.
+  # Test directly changed Go downloaders in isolation at both Go versions, excluding script packages.
   # When more than 64 downloaders change, keep only the four newest published release series and changed floating aliases.
   # Changes to code used by every wrapper test latest/msgo and latest/msgo-previous.
   test-live:

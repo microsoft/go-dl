@@ -1,5 +1,8 @@
 # Repository instructions
 
+Use `latest/msgo` or `latest/msgo-previous` in general examples so readers aren't steered toward a release series that may have reached end of life.
+Use a version-specific path only when demonstrating version pinning.
+
 ## Upstream-owned version files
 
 `upstreamFiles` in `internal/gen/cmd/fetch-upstream/main.go` is the source of truth for files copied from `golang.org/dl`.

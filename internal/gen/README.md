@@ -19,6 +19,11 @@ Each generated package contains a compile-time platform switch with the archive 
 The newest version in each Go release series produces its corresponding `latest/msgo1.x` package.
 The two highest release series produce `latest/msgo` and `latest/msgo-previous`.
 
+Each wrapper also gets self-contained scripts generated from the same archive metadata in separate `sh` and `ps1` packages.
+Each script package can be selected independently for vendoring.
+The Go package is not a command (not a `main` package), so `go install` does not create an executable.
+It's still possible to use `go get -tool ...` to put a non-command package in a `go.mod` file.
+
 ## Scraping published manifests
 
 The release process normally adds one manifest directly to `db`.

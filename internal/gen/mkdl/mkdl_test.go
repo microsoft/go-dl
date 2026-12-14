@@ -5,11 +5,24 @@
 package mkdl
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/pem"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/microsoft/go-dl/internal/gen/db"
 	"github.com/microsoft/go-infra/assets"
@@ -136,5 +149,248 @@ func TestGeneratedFilesAreCurrent(t *testing.T) {
 			t.Fatalf("compare generated %s: %v\n%s", path, err, output)
 		}
 		t.Errorf("generated %s is out of date; run go run ./cmd/generate-dl-packages from internal/gen:\n%s", path, output)
+	}
+}
+
+func TestVendorScriptPackages(t *testing.T) {
+	repoRoot, err := filepath.Abs(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const module = "github.com/microsoft/go-dl"
+	const wrapper = "latest/msgo1.24"
+	for _, tt := range []struct {
+		name, toolSuffix, wantScript string
+	}{
+		{name: "Go wrapper"},
+		{name: "shell only", toolSuffix: "/sh", wantScript: "sh/msgo1.24.sh"},
+		{name: "PowerShell only", toolSuffix: "/ps1", wantScript: "ps1/msgo1.24.ps1"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			command := func(args ...string) *exec.Cmd {
+				cmd := exec.Command("go", args...)
+				cmd.Dir = dir
+				cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=", "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off")
+				return cmd
+			}
+			run := func(args ...string) []byte {
+				t.Helper()
+				output, err := command(args...).CombinedOutput()
+				if err != nil {
+					t.Fatalf("go %v: %v\n%s", args, err, output)
+				}
+				return output
+			}
+			run("mod", "init", "example.test/bootstrap")
+			run("mod", "edit", "-replace", module+"="+repoRoot)
+			tool := module + "/" + wrapper + tt.toolSuffix
+			run("get", "-tool", tool+"@v0.0.0")
+			run("mod", "tidy")
+			run("mod", "vendor")
+
+			vendor := filepath.Join(dir, "vendor", module)
+			for _, name := range []string{"sh/msgo1.24.sh", "ps1/msgo1.24.ps1"} {
+				path := filepath.Join(vendor, wrapper, name)
+				if _, err := os.Stat(path); name == tt.wantScript && err != nil {
+					t.Errorf("selected script was not vendored: %v", err)
+				} else if name != tt.wantScript && !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("expected unselected script %s to be absent, got %v", name, err)
+				}
+			}
+
+			if tt.wantScript != "" {
+				if _, err := os.Stat(filepath.Join(vendor, "internal", "version")); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("script package should not pull in the Go wrapper implementation, got %v", err)
+				}
+				bin := t.TempDir()
+				t.Setenv("GOBIN", bin)
+				run("install", tool)
+				installed, err := os.ReadDir(bin)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(installed) != 0 {
+					t.Errorf("go install %s created executables in GOBIN: %v", tool, installed)
+				}
+			}
+		})
+	}
+}
+
+// TestScriptDownload runs both generated launchers against a local server.
+// It checks that retries are bounded, a bad checksum leaves no SDK installed,
+// and a successful download prints only the Go binary path to stdout.
+// It also checks that concurrent downloads can share the same SDK.
+func TestScriptDownload(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("the test fixture uses the Unix SDK layout (go/bin/go)")
+	}
+
+	var tarContents bytes.Buffer
+	compressed := gzip.NewWriter(&tarContents)
+	tarArchive := tar.NewWriter(compressed)
+	fakeGo := "#!/bin/sh\nexit 0\n"
+	if err := tarArchive.WriteHeader(&tar.Header{Name: "go/bin/go", Mode: 0o755, Size: int64(len(fakeGo))}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tarArchive.Write([]byte(fakeGo)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tarArchive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := compressed.Close(); err != nil {
+		t.Fatal(err)
+	}
+	actual := fmt.Sprintf("%x", sha256.Sum256(tarContents.Bytes()))
+
+	for _, extension := range []string{"sh", "ps1"} {
+		t.Run(extension, func(t *testing.T) {
+			interpreter := "sh"
+			if extension == "ps1" {
+				interpreter = "pwsh"
+			}
+			required := []string{interpreter, "tar"}
+			if extension == "sh" {
+				required = append(required, "curl")
+				if _, err := exec.LookPath("sha256sum"); err != nil {
+					required = append(required, "shasum")
+				}
+			}
+			for _, name := range required {
+				if _, err := exec.LookPath(name); err != nil {
+					t.Skipf("%s is unavailable: %v", name, err)
+				}
+			}
+			for _, tt := range []struct {
+				name         string
+				firstStatus  int
+				alwaysFail   bool
+				badDigest    bool
+				concurrent   bool
+				wantRequests int32
+				wantError    string
+			}{
+				{name: "recovers from 503", firstStatus: 503, wantRequests: 2},
+				{name: "stops after three attempts", firstStatus: 503, alwaysFail: true, wantRequests: 3, wantError: "503"},
+				{name: "does not retry 404", firstStatus: 404, alwaysFail: true, wantRequests: 1, wantError: "404"},
+				{name: "does not retry a checksum mismatch", badDigest: true, wantRequests: 1, wantError: "SHA-256 mismatch"},
+				{name: "concurrent downloads share a completed install", concurrent: true, wantRequests: 2},
+			} {
+				t.Run(tt.name, func(t *testing.T) {
+					t.Parallel()
+					var requests atomic.Int32
+					bothRequested := make(chan struct{})
+					server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						request := requests.Add(1)
+						if tt.concurrent {
+							// Both launchers must pass the initial SDK check before either can install.
+							if request == 2 {
+								close(bothRequested)
+							}
+							select {
+							case <-bothRequested:
+							case <-r.Context().Done():
+								return
+							}
+						}
+						if tt.firstStatus != 0 && (request == 1 || tt.alwaysFail) {
+							w.WriteHeader(tt.firstStatus)
+							return
+						}
+						_, _ = w.Write(tarContents.Bytes())
+					}))
+					dir := t.TempDir()
+					env := append(os.Environ(), "HOME="+dir, "NO_PROXY=127.0.0.1", "no_proxy=127.0.0.1")
+					if extension == "sh" {
+						server.StartTLS()
+						ca := filepath.Join(dir, "server.pem")
+						cert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+						if err := os.WriteFile(ca, cert, 0o600); err != nil {
+							t.Fatal(err)
+						}
+						env = append(env, "CURL_CA_BUNDLE="+ca, "CURL_HOME="+dir)
+					} else {
+						server.Start()
+					}
+					defer server.Close()
+
+					digest := actual
+					if tt.badDigest {
+						digest = testSHA256
+					}
+					url := server.URL + "/archive.tar.gz"
+					const version = "msgo-test"
+					data := packageTemplateData{
+						Command:         "msgo",
+						ResolvedVersion: version,
+						Archives:        []archiveTarget{{GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, URL: url, SHA256: digest}},
+					}
+					if err := generateScripts(dir, data); err != nil {
+						t.Fatal(err)
+					}
+					script := filepath.Join(dir, extension, "msgo."+extension)
+					args := []string{script, "download"}
+					if extension == "ps1" {
+						args = append([]string{"-NoProfile", "-NonInteractive", "-File"}, args...)
+					}
+					ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+					defer cancel()
+					runs := 1
+					if tt.concurrent {
+						runs = 2
+					}
+					type downloadResult struct {
+						stdout, stderr string
+						err            error
+					}
+					results := make(chan downloadResult, runs)
+					for range runs {
+						go func() {
+							cmd := exec.CommandContext(ctx, interpreter, args...)
+							cmd.Env = env
+							var stderr bytes.Buffer
+							cmd.Stderr = &stderr
+							stdout, err := cmd.Output()
+							results <- downloadResult{string(stdout), stderr.String(), err}
+						}()
+					}
+					sdk := filepath.Join(dir, "sdk", version)
+					for range runs {
+						result := <-results
+						if tt.wantError == "" {
+							if result.err != nil || result.stdout != filepath.Join(sdk, "bin", "go")+"\n" {
+								t.Errorf("download: %v\nstdout: %q\nstderr: %s", result.err, result.stdout, result.stderr)
+							}
+							continue
+						}
+						if result.err == nil || result.stdout != "" || !strings.Contains(result.stderr, tt.wantError) ||
+							!strings.Contains(result.stderr, url) {
+							t.Fatalf("expected download failure containing %q and %s; got %v\nstdout: %q\nstderr: %s",
+								tt.wantError, url, result.err, result.stdout, result.stderr)
+						}
+						if tt.badDigest {
+							for _, sum := range []string{digest, actual} {
+								if !strings.Contains(strings.ToLower(result.stderr), sum) {
+									t.Errorf("checksum diagnostic does not contain %s: %s", sum, result.stderr)
+								}
+							}
+						}
+					}
+					if got := requests.Load(); got != tt.wantRequests {
+						t.Errorf("made %d requests, want %d", got, tt.wantRequests)
+					}
+					if tt.wantError == "" {
+						if _, err := os.Stat(filepath.Join(sdk, ".unpacked-success")); err != nil {
+							t.Error(err)
+						}
+					} else if _, err := os.Stat(sdk); !errors.Is(err, os.ErrNotExist) {
+						t.Errorf("failed download left an SDK at %s: %v", sdk, err)
+					}
+				})
+			}
+		})
 	}
 }
