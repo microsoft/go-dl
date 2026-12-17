@@ -7,6 +7,7 @@ package main
 import (
 	"bytes"
 	"embed"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -122,9 +123,6 @@ func setup(opts options) (err error) {
 	if _, err := regularFileExists(filepath.Join(dir, "go.sum")); err != nil {
 		return err
 	}
-	if err := writeTools(dir, opts.packages); err != nil {
-		return err
-	}
 	if !hasGoMod {
 		modulePath, err := bootstrapModulePath(dir)
 		if err != nil {
@@ -133,6 +131,9 @@ func setup(opts options) (err error) {
 		if err := runGo(dir, os.Stdout, "mod", "init", modulePath); err != nil {
 			return err
 		}
+	}
+	if err := replaceToolDirectives(dir, opts.packages); err != nil {
+		return err
 	}
 	if err := runGo(dir, os.Stdout, "mod", "tidy"); err != nil {
 		return err
@@ -165,14 +166,22 @@ func setup(opts options) (err error) {
 	return nil
 }
 
-func writeTools(dir string, packages []string) error {
-	var tools strings.Builder
-	tools.WriteString("//go:build tools\n\npackage tools\n\nimport (\n")
-	for _, pkg := range packages {
-		fmt.Fprintf(&tools, "\t_ %q\n", pkg)
+func replaceToolDirectives(dir string, packages []string) error {
+	var mod struct {
+		Tool []struct{ Path string }
 	}
-	tools.WriteString(")\n")
-	return writeGeneratedFile(filepath.Join(dir, "tools.go"), []byte(tools.String()), 0o644)
+	if err := runGoDecodeJSON(dir, &mod, "mod", "edit", "-json"); err != nil {
+		return err
+	}
+
+	args := []string{"mod", "edit"}
+	for _, tool := range mod.Tool {
+		args = append(args, "-droptool="+tool.Path)
+	}
+	for _, pkg := range packages {
+		args = append(args, "-tool="+pkg)
+	}
+	return runGo(dir, os.Stdout, args...)
 }
 
 func regularFileExists(file string) (bool, error) {
@@ -245,7 +254,7 @@ func writeLaunchers(dir string, packages []string) ([]string, error) {
 // launchers includes every generated launcher; shellLaunchers is the subset
 // to mark executable in the Git index.
 func stageBootstrapFiles(dir string, launchers, shellLaunchers []string) error {
-	files := append([]string{".gitattributes", "go.mod", "tools.go"}, launchers...)
+	files := append([]string{".gitattributes", "go.mod"}, launchers...)
 	for _, name := range []string{"go.sum", "vendor"} {
 		_, err := os.Stat(filepath.Join(dir, name))
 		if err == nil {
@@ -305,18 +314,45 @@ directory where you ran setup:
 }
 
 func bootstrapModulePath(dir string) (string, error) {
-	var out strings.Builder
-	if err := runGo(dir, &out, "list", "-mod=readonly", "-m", "-f", "{{.GoMod}}"); err != nil {
+	var mod struct {
+		Path  string
+		Dir   string
+		GoMod string
+	}
+	if err := runGoDecodeJSON(dir, &mod, "list", "-mod=readonly", "-m", "-json"); err != nil {
 		return "", err
 	}
-	if strings.TrimSpace(out.String()) == "" {
+	if mod.GoMod == "" {
 		return "example.com/bootstrap", nil
 	}
-	out.Reset()
-	if err := runGo(dir, &out, "list", "-mod=readonly", "-find", "-tags=tools", "."); err != nil {
+	target, err := filepath.Abs(dir)
+	if err != nil {
 		return "", err
 	}
-	return strings.TrimSpace(out.String()), nil
+	target, err = filepath.EvalSymlinks(target)
+	if err != nil {
+		return "", err
+	}
+	root, err := filepath.EvalSymlinks(mod.Dir)
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(root, target)
+	if err != nil {
+		return "", err
+	}
+	return path.Join(mod.Path, filepath.ToSlash(rel)), nil
+}
+
+func runGoDecodeJSON(dir string, value interface{}, args ...string) error {
+	var out bytes.Buffer
+	if err := runGo(dir, &out, args...); err != nil {
+		return err
+	}
+	if err := json.Unmarshal(out.Bytes(), value); err != nil {
+		return fmt.Errorf("decode go %s output: %w", strings.Join(args, " "), err)
+	}
+	return nil
 }
 
 func runGo(dir string, stdout io.Writer, args ...string) error {

@@ -72,15 +72,24 @@ func TestSetup(t *testing.T) {
 			if err := setup(opts); err != nil {
 				t.Fatal(err)
 			}
-			wantRequirement := "\nrequire github.com/microsoft/go-dl v0.0.0\n"
 			goMod := string(readFile(t, filepath.Join(target, "go.mod")))
 			if !strings.HasPrefix(goMod, "module example.com/bootstrap\n") {
 				t.Errorf("go.mod does not use the standalone bootstrap module path:\n%s", goMod)
 			}
-			if !strings.Contains(goMod, wantRequirement) {
-				t.Errorf("go.mod does not directly require go-dl:\n%s", goMod)
+			if !strings.Contains(goMod, "\nrequire "+goDLModule+" v0.0.0") {
+				t.Errorf("go.mod does not require the resolved go-dl version:\n%s", goMod)
+			}
+			if !strings.Contains(goMod, "\ntool ") {
+				t.Errorf("go.mod has no tool directives:\n%s", goMod)
+			}
+			if _, err := os.Stat(filepath.Join(target, "tools.go")); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("setup should not generate tools.go, got %v", err)
 			}
 			for _, script := range scripts {
+				tool := goDLModule + "/" + filepath.ToSlash(filepath.Dir(script))
+				if strings.Contains(goMod, tool+"\n") != tt.wantScripts[script] {
+					t.Errorf("unexpected selection for %s in go.mod:\n%s", tool, goMod)
+				}
 				vendored := filepath.Join("vendor", "github.com", "microsoft", "go-dl", script)
 				path := filepath.Join(target, vendored)
 				launcher := filepath.Join(target, filepath.Base(script))
@@ -123,13 +132,11 @@ func TestSetupForceReplacesGeneratedFiles(t *testing.T) {
 	if err := setup(options{dir: dir, packages: []string{goDLModule + "/latest/msgo/ps1"}}); err != nil {
 		t.Fatal(err)
 	}
-	goMod := readFile(t, filepath.Join(dir, "go.mod"))
 	goSum := readFile(t, filepath.Join(dir, "go.sum"))
-	toolsFile := filepath.Join(dir, "tools.go")
 	attributes := filepath.Join(dir, ".gitattributes")
 	expectedAttributes := readFile(t, attributes)
 	launcher := filepath.Join(dir, "msgo.sh")
-	for _, file := range []string{toolsFile, attributes, launcher} {
+	for _, file := range []string{attributes, launcher} {
 		if err := os.WriteFile(file, []byte("stale contents\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -145,9 +152,9 @@ func TestSetupForceReplacesGeneratedFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tools := string(readFile(t, toolsFile))
-	if !strings.Contains(tools, goDLModule+"/latest/msgo/sh") || strings.Contains(tools, "stale contents") {
-		t.Errorf("tools.go did not replace the package selection:\n%s", tools)
+	goMod := string(readFile(t, filepath.Join(dir, "go.mod")))
+	if !strings.Contains(goMod, "\ntool "+goDLModule+"/latest/msgo/sh\n") || strings.Contains(goMod, goDLModule+"/latest/msgo/ps1") {
+		t.Errorf("go.mod did not replace the package selection:\n%s", goMod)
 	}
 	if !bytes.Equal(expectedAttributes, readFile(t, attributes)) {
 		t.Error("setup did not replace .gitattributes")
@@ -171,8 +178,8 @@ func TestSetupForceReplacesGeneratedFiles(t *testing.T) {
 			t.Error("replacement shell launcher is not executable")
 		}
 	}
-	if !bytes.Equal(goMod, readFile(t, filepath.Join(dir, "go.mod"))) || !bytes.Equal(goSum, readFile(t, filepath.Join(dir, "go.sum"))) {
-		t.Error("update changed module metadata when the selected module version was unchanged")
+	if !strings.Contains(goMod, "\nrequire "+goDLModule+" v0.0.0") || !bytes.Equal(goSum, readFile(t, filepath.Join(dir, "go.sum"))) {
+		t.Error("regeneration changed the dependency pin or checksums")
 	}
 	if !bytes.Equal(oldLauncherContents, readFile(t, oldLauncher)) {
 		t.Error("update changed the unselected launcher")
@@ -282,7 +289,6 @@ func TestSetupStage(t *testing.T) {
 		{".gitattributes", "100644"},
 		{"go.mod", "100644"},
 		{"go.sum", "100644"},
-		{"tools.go", "100644"},
 		{"msgo.sh", "100755"},
 		{"msgo.ps1", "100644"},
 		{"vendor/modules.txt", "100644"},
@@ -406,6 +412,13 @@ func setGoEnv(t *testing.T, proxy string) {
 	t.Setenv("GONOPROXY", "")
 	t.Setenv("GOPROXY", proxy)
 	t.Setenv("GOSUMDB", "off")
+	out, err := exec.Command("go", "help", "mod", "edit").CombinedOutput()
+	if err != nil {
+		t.Fatalf("go help mod edit: %v\n%s", err, out)
+	}
+	if !bytes.Contains(out, []byte("-tool=path")) {
+		t.Skip("setup requires Go tool dependency support (Go 1.24+)")
+	}
 }
 
 func scriptProxy(t *testing.T, scripts []string) string {
