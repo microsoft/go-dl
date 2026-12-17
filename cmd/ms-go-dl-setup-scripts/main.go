@@ -23,6 +23,10 @@ import (
 )
 
 const goDLModule = "github.com/microsoft/go-dl"
+const minGoMinor = 24
+
+var minGoVersion = fmt.Sprintf("1.%d.0", minGoMinor)
+var errOldGo = fmt.Errorf("setup requires Go %s or later", minGoVersion)
 
 //go:embed launcher.sh.tmpl launcher.ps1.tmpl
 var launcherTemplatesFS embed.FS
@@ -123,6 +127,9 @@ func setup(opts options) (err error) {
 	if _, err := regularFileExists(filepath.Join(dir, "go.sum")); err != nil {
 		return err
 	}
+	if err := checkGoToolchain(dir); err != nil {
+		return err
+	}
 	if !hasGoMod {
 		modulePath, err := bootstrapModulePath(dir)
 		if err != nil {
@@ -166,22 +173,69 @@ func setup(opts options) (err error) {
 	return nil
 }
 
+// replaceToolDirectives updates the bootstrap module to vendor the selected
+// scripts while keeping unrelated tools and requiring a Go version that
+// supports tool directives.
 func replaceToolDirectives(dir string, packages []string) error {
 	var mod struct {
+		Go   string
 		Tool []struct{ Path string }
 	}
 	if err := runGoDecodeJSON(dir, &mod, "mod", "edit", "-json"); err != nil {
 		return err
 	}
 
+	supported := false
+	if mod.Go != "" {
+		var err error
+		supported, err = meetsGoMinimum(mod.Go)
+		if err != nil {
+			return fmt.Errorf("go directive: %w", err)
+		}
+	}
 	args := []string{"mod", "edit"}
+	if !supported {
+		args = append(args, "-go="+minGoVersion)
+	}
 	for _, tool := range mod.Tool {
-		args = append(args, "-droptool="+tool.Path)
+		if _, _, ok := scriptPackage(tool.Path); ok {
+			args = append(args, "-droptool="+tool.Path)
+		}
 	}
 	for _, pkg := range packages {
 		args = append(args, "-tool="+pkg)
 	}
 	return runGo(dir, os.Stdout, args...)
+}
+
+func checkGoToolchain(dir string) error {
+	var out strings.Builder
+	if err := runGo(dir, &out, "env", "GOVERSION"); err != nil {
+		return err
+	}
+	v := strings.TrimSpace(out.String())
+	release := strings.TrimPrefix(strings.TrimPrefix(v, "devel "), "go")
+	supported, err := meetsGoMinimum(release)
+	if err != nil {
+		return fmt.Errorf("go env GOVERSION reported %q: %w", v, err)
+	}
+	if !supported {
+		return fmt.Errorf("%w (found %s)", errOldGo, v)
+	}
+	return nil
+}
+
+// meetsGoMinimum reports whether v meets the minimum Go version for tool
+// directives. It parses the version directly because the root module supports
+// Go 1.18 and go/version was only added in Go 1.22.
+func meetsGoMinimum(v string) (bool, error) {
+	var major, minor, patch int
+	n, err := fmt.Sscanf(v, "%d.%d.%d", &major, &minor, &patch)
+	if n < 2 {
+		return false, fmt.Errorf("invalid Go version %q: %w", v, err)
+	}
+	// At the minimum minor version, require a release like 1.24.0, not 1.24 or 1.24rc1.
+	return major > 1 || major == 1 && (minor > minGoMinor || minor == minGoMinor && n == 3), nil
 }
 
 func regularFileExists(file string) (bool, error) {
@@ -211,27 +265,32 @@ func writeGeneratedFile(file string, contents []byte, mode os.FileMode) error {
 	return os.WriteFile(file, contents, mode)
 }
 
+func scriptPackage(pkg string) (name, ext string, ok bool) {
+	if !strings.HasPrefix(pkg, goDLModule+"/") {
+		return "", "", false
+	}
+	parts := strings.Split(strings.TrimPrefix(pkg, goDLModule+"/"), "/")
+	if len(parts) != 3 ||
+		(parts[0] != "latest" && parts[0] != "static") ||
+		(parts[2] != "sh" && parts[2] != "ps1") {
+
+		return "", "", false
+	}
+	return parts[1] + "." + parts[2], parts[2], true
+}
+
 func writeLaunchers(dir string, packages []string) ([]string, error) {
 	var launchers []string
 	for _, pkg := range packages {
-		if !strings.HasPrefix(pkg, goDLModule+"/") {
+		name, ext, ok := scriptPackage(pkg)
+		if !ok {
 			continue
 		}
-		parts := strings.Split(strings.TrimPrefix(pkg, goDLModule+"/"), "/")
-		if len(parts) != 3 || (parts[0] != "latest" && parts[0] != "static") {
-			continue
-		}
-		ext := parts[2]
 		mode := os.FileMode(0o644)
-		switch ext {
-		case "sh":
+		if ext == "sh" {
 			mode = 0o755
-		case "ps1":
-		default:
-			continue
 		}
 
-		name := parts[1] + "." + ext
 		vendoredPath := path.Join("vendor", pkg, name)
 		if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(vendoredPath))); err != nil {
 			return nil, fmt.Errorf("cannot create launcher %s: %w", name, err)

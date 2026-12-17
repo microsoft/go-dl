@@ -127,9 +127,26 @@ func TestSetup(t *testing.T) {
 func TestSetupForceReplacesGeneratedFiles(t *testing.T) {
 	const oldScript = "latest/msgo/ps1/msgo.ps1"
 	const newScript = "latest/msgo/sh/msgo.sh"
+	const otherTool = "example.test/tool"
 	setGoEnv(t, scriptProxy(t, []string{oldScript, newScript}))
-	dir := filepath.Join(t.TempDir(), "bootstrap")
+	root := t.TempDir()
+	dir := filepath.Join(root, "bootstrap")
 	if err := setup(options{dir: dir, packages: []string{goDLModule + "/latest/msgo/ps1"}}); err != nil {
+		t.Fatal(err)
+	}
+	toolDir := filepath.Join(root, "tool")
+	if err := os.Mkdir(toolDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(toolDir, "go.mod"), []byte("module "+otherTool+"\n\ngo 1.18\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	toolSource := []byte("package main\n\nfunc main() {}\n")
+	if err := os.WriteFile(filepath.Join(toolDir, "main.go"), toolSource, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := runGo(dir, os.Stdout, "mod", "edit", "-go=1.23.0", "-toolchain=none",
+		"-tool="+otherTool, "-require="+otherTool+"@v0.0.0", "-replace="+otherTool+"=../tool"); err != nil {
 		t.Fatal(err)
 	}
 	goSum := readFile(t, filepath.Join(dir, "go.sum"))
@@ -153,8 +170,17 @@ func TestSetupForceReplacesGeneratedFiles(t *testing.T) {
 	}
 
 	goMod := string(readFile(t, filepath.Join(dir, "go.mod")))
-	if !strings.Contains(goMod, "\ntool "+goDLModule+"/latest/msgo/sh\n") || strings.Contains(goMod, goDLModule+"/latest/msgo/ps1") {
+	if !strings.Contains(goMod, goDLModule+"/latest/msgo/sh\n") || strings.Contains(goMod, goDLModule+"/latest/msgo/ps1") {
 		t.Errorf("go.mod did not replace the package selection:\n%s", goMod)
+	}
+	if !strings.Contains(goMod, "\ngo 1.24.0\n") {
+		t.Errorf("go.mod did not raise the Go requirement to 1.24.0:\n%s", goMod)
+	}
+	if !strings.Contains(goMod, otherTool+"\n") {
+		t.Errorf("go.mod did not preserve the unrelated tool directive:\n%s", goMod)
+	}
+	if !bytes.Equal(readFile(t, filepath.Join(dir, "vendor", filepath.FromSlash(otherTool), "main.go")), toolSource) {
+		t.Error("setup changed the unrelated vendored tool")
 	}
 	if !bytes.Equal(expectedAttributes, readFile(t, attributes)) {
 		t.Error("setup did not replace .gitattributes")
@@ -178,11 +204,46 @@ func TestSetupForceReplacesGeneratedFiles(t *testing.T) {
 			t.Error("replacement shell launcher is not executable")
 		}
 	}
-	if !strings.Contains(goMod, "\nrequire "+goDLModule+" v0.0.0") || !bytes.Equal(goSum, readFile(t, filepath.Join(dir, "go.sum"))) {
-		t.Error("regeneration changed the dependency pin or checksums")
+	if !strings.Contains(goMod, goDLModule+" v0.0.0\n") && !strings.Contains(goMod, goDLModule+" v0.0.0 // indirect\n") {
+		t.Errorf("regeneration changed the dependency pin:\n%s", goMod)
+	}
+	if got := readFile(t, filepath.Join(dir, "go.sum")); !bytes.Equal(goSum, got) {
+		t.Errorf("regeneration changed go.sum:\n got %s\nwant %s", got, goSum)
 	}
 	if !bytes.Equal(oldLauncherContents, readFile(t, oldLauncher)) {
 		t.Error("update changed the unselected launcher")
+	}
+}
+
+func TestReplaceToolDirectivesKeepsNewerGoVersion(t *testing.T) {
+	setGoEnv(t, "off")
+	dir := t.TempDir()
+	file := filepath.Join(dir, "go.mod")
+	if err := os.WriteFile(file, []byte("module example.test/bootstrap\n\ngo 1.25.1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := replaceToolDirectives(dir, []string{goDLModule + "/latest/msgo/sh"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(readFile(t, file)); !strings.Contains(got, "\ngo 1.25.1\n") {
+		t.Errorf("go.mod did not preserve the newer Go requirement:\n%s", got)
+	}
+}
+
+func TestMeetsGoMinimum(t *testing.T) {
+	for _, tt := range []struct {
+		version string
+		want    bool
+	}{
+		{"1.23.12", false},
+		{"1.24", false},
+		{"1.24rc1", false},
+		{"1.24.0", true},
+		{"1.25rc1", true},
+	} {
+		if got, err := meetsGoMinimum(tt.version); err != nil || got != tt.want {
+			t.Errorf("meetsGoMinimum(%q) = %t, %v; want %t, nil", tt.version, got, err, tt.want)
+		}
 	}
 }
 
@@ -412,12 +473,10 @@ func setGoEnv(t *testing.T, proxy string) {
 	t.Setenv("GONOPROXY", "")
 	t.Setenv("GOPROXY", proxy)
 	t.Setenv("GOSUMDB", "off")
-	out, err := exec.Command("go", "help", "mod", "edit").CombinedOutput()
-	if err != nil {
-		t.Fatalf("go help mod edit: %v\n%s", err, out)
-	}
-	if !bytes.Contains(out, []byte("-tool=path")) {
-		t.Skip("setup requires Go tool dependency support (Go 1.24+)")
+	if err := checkGoToolchain(""); errors.Is(err, errOldGo) {
+		t.Skip(err)
+	} else if err != nil {
+		t.Fatal(err)
 	}
 }
 
