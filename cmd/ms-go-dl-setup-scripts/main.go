@@ -60,23 +60,33 @@ func main() {
 }
 
 func parseArgs(flags *flag.FlagSet, args []string) (options, error) {
-	var opts options
 	flags.Usage = func() {
 		fmt.Fprintln(flags.Output(), "Usage: ms-go-dl-setup-scripts [-f] [-stage] -p package [-p package]... <target>")
 		flags.PrintDefaults()
 	}
+
+	var opts options
 	flags.BoolVar(&opts.force, "f", false, "overwrite generated files in an existing target directory")
 	flags.BoolVar(&opts.stage, "stage", false, "stage the bootstrap files in Git and mark shell launchers executable")
-	flags.Func("p", "package to vendor, such as latest/msgo/sh or its full import path (required, repeatable)", func(pkg string) error {
-		if strings.TrimSpace(pkg) == "" {
-			return fmt.Errorf("package must not be empty")
-		}
-		if strings.HasPrefix(pkg, "latest/") || strings.HasPrefix(pkg, "static/") {
-			pkg = goDLModule + "/" + pkg
-		}
-		opts.packages = append(opts.packages, pkg)
-		return nil
-	})
+	flags.Func(
+		"p",
+		"script package to vendor, such as latest/msgo/sh or its full import path (required, repeatable)",
+		func(pkg string) error {
+			if strings.TrimSpace(pkg) == "" {
+				return fmt.Errorf("package must not be empty")
+			}
+			if strings.HasPrefix(pkg, "latest/") || strings.HasPrefix(pkg, "static/") {
+				pkg = goDLModule + "/" + pkg
+			}
+			if _, _, ok := scriptPackage(pkg); !ok {
+				return fmt.Errorf("%q is not a script package from %s: "+
+					"expected latest/<name>/sh, latest/<name>/ps1, or a static/ equivalent", pkg, goDLModule)
+			}
+			opts.packages = append(opts.packages, pkg)
+			return nil
+		},
+	)
+
 	if err := flags.Parse(args); err != nil {
 		return options{}, err
 	}
@@ -266,7 +276,7 @@ func writeGeneratedFile(file string, contents []byte, mode os.FileMode) error {
 }
 
 func scriptPackage(pkg string) (name, ext string, ok bool) {
-	if !strings.HasPrefix(pkg, goDLModule+"/") {
+	if !strings.HasPrefix(pkg, goDLModule+"/") || path.Clean(pkg) != pkg {
 		return "", "", false
 	}
 	parts := strings.Split(strings.TrimPrefix(pkg, goDLModule+"/"), "/")

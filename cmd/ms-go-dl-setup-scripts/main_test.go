@@ -364,21 +364,23 @@ func TestSetupStage(t *testing.T) {
 		t.Errorf("setup staged an unrelated file: %s", got)
 	}
 
-	// Switch to a standard library package so the old vendor directory must be staged as deleted.
-	runSetup([]string{"-f", "-stage", "-p", "fmt", dir})
-	if got := git("--literal-pathspecs", "ls-files", "--", bootstrap+"/vendor"); got != "" {
-		t.Errorf("setup did not stage removal of the old vendor directory:\n%s", got)
+	runSetup([]string{"-f", "-stage", "-p", "latest/msgo/sh", dir})
+	if got := git("--literal-pathspecs", "ls-files", "--", bootstrap+"/vendor/"+goDLModule+"/"+ps1); got != "" {
+		t.Errorf("setup did not stage removal of the deselected vendored script:\n%s", got)
+	}
+	if got := git("--literal-pathspecs", "ls-files", "--", bootstrap+"/vendor/"+goDLModule+"/"+sh); got == "" {
+		t.Error("setup removed the selected vendored script from the index")
 	}
 }
 
 // TestSetupStageFailureKeepsGeneratedFiles checks that setup reports a Git
 // failure without discarding generated files that users can stage manually.
 func TestSetupStageFailureKeepsGeneratedFiles(t *testing.T) {
-	setGoEnv(t, "off")
+	setGoEnv(t, scriptProxy(t, []string{"latest/msgo/sh/msgo.sh"}))
 	root := t.TempDir()
 	t.Setenv("GIT_DIR", filepath.Join(root, "nonexistent.git"))
 	dir := filepath.Join(root, "bootstrap")
-	if err := setup(options{dir: dir, packages: []string{"fmt"}, stage: true}); err == nil {
+	if err := setup(options{dir: dir, packages: []string{goDLModule + "/latest/msgo/sh"}, stage: true}); err == nil {
 		t.Fatal("setup with an invalid Git directory succeeded")
 	}
 	readFile(t, filepath.Join(dir, "go.mod"))
@@ -430,6 +432,21 @@ func TestParseArgsRequiresPackages(t *testing.T) {
 	_, err := parseArgs(flag.NewFlagSet("ms-go-dl-setup-scripts", flag.ContinueOnError), []string{"bootstrap"})
 	if err == nil || !strings.Contains(err.Error(), "at least one package with -p") {
 		t.Errorf("parseArgs without -p = %v, want a missing-package error", err)
+	}
+}
+
+func TestParseArgsRejectsNonScriptPackages(t *testing.T) {
+	for _, pkg := range []string{
+		"example.test/tool/latest/msgo/sh",
+		goDLModule + "/latest/msgo",
+		"latest/msgo/bash",
+		"latest//sh",
+	} {
+		args := []string{"-f", "-p", "latest/msgo/sh", "-p", pkg, "bootstrap"}
+		_, err := parseArgs(flag.NewFlagSet("ms-go-dl-setup-scripts", flag.ContinueOnError), args)
+		if err == nil || !strings.Contains(err.Error(), "not a script package from "+goDLModule) {
+			t.Errorf("parseArgs(%q) = %v, want an unsupported package error", args, err)
+		}
 	}
 }
 
