@@ -7,6 +7,7 @@ package main
 import (
 	"bytes"
 	"embed"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -22,6 +23,10 @@ import (
 )
 
 const goDLModule = "github.com/microsoft/go-dl"
+const minGoMinor = 24
+
+var minGoVersion = fmt.Sprintf("1.%d.0", minGoMinor)
+var errOldGo = fmt.Errorf("setup requires Go %s or later", minGoVersion)
 
 //go:embed launcher.sh.tmpl launcher.ps1.tmpl
 var launcherTemplatesFS embed.FS
@@ -55,23 +60,33 @@ func main() {
 }
 
 func parseArgs(flags *flag.FlagSet, args []string) (options, error) {
-	var opts options
 	flags.Usage = func() {
 		fmt.Fprintln(flags.Output(), "Usage: ms-go-dl-setup-scripts [-f] [-stage] -p package [-p package]... <target>")
 		flags.PrintDefaults()
 	}
+
+	var opts options
 	flags.BoolVar(&opts.force, "f", false, "overwrite generated files in an existing target directory")
 	flags.BoolVar(&opts.stage, "stage", false, "stage the bootstrap files in Git and mark shell launchers executable")
-	flags.Func("p", "package to vendor, such as latest/msgo/sh or its full import path (required, repeatable)", func(pkg string) error {
-		if strings.TrimSpace(pkg) == "" {
-			return fmt.Errorf("package must not be empty")
-		}
-		if strings.HasPrefix(pkg, "latest/") || strings.HasPrefix(pkg, "static/") {
-			pkg = goDLModule + "/" + pkg
-		}
-		opts.packages = append(opts.packages, pkg)
-		return nil
-	})
+	flags.Func(
+		"p",
+		"script package to vendor, such as latest/msgo/sh or its full import path (required, repeatable)",
+		func(pkg string) error {
+			if strings.TrimSpace(pkg) == "" {
+				return fmt.Errorf("package must not be empty")
+			}
+			if strings.HasPrefix(pkg, "latest/") || strings.HasPrefix(pkg, "static/") {
+				pkg = goDLModule + "/" + pkg
+			}
+			if _, _, ok := scriptPackage(pkg); !ok {
+				return fmt.Errorf("%q is not a script package from %s: "+
+					"expected latest/<name>/sh, latest/<name>/ps1, or a static/ equivalent", pkg, goDLModule)
+			}
+			opts.packages = append(opts.packages, pkg)
+			return nil
+		},
+	)
+
 	if err := flags.Parse(args); err != nil {
 		return options{}, err
 	}
@@ -122,7 +137,7 @@ func setup(opts options) (err error) {
 	if _, err := regularFileExists(filepath.Join(dir, "go.sum")); err != nil {
 		return err
 	}
-	if err := writeTools(dir, opts.packages); err != nil {
+	if err := checkGoToolchain(dir); err != nil {
 		return err
 	}
 	if !hasGoMod {
@@ -133,6 +148,9 @@ func setup(opts options) (err error) {
 		if err := runGo(dir, os.Stdout, "mod", "init", modulePath); err != nil {
 			return err
 		}
+	}
+	if err := replaceToolDirectives(dir, opts.packages); err != nil {
+		return err
 	}
 	if err := runGo(dir, os.Stdout, "mod", "tidy"); err != nil {
 		return err
@@ -165,14 +183,69 @@ func setup(opts options) (err error) {
 	return nil
 }
 
-func writeTools(dir string, packages []string) error {
-	var tools strings.Builder
-	tools.WriteString("//go:build tools\n\npackage tools\n\nimport (\n")
-	for _, pkg := range packages {
-		fmt.Fprintf(&tools, "\t_ %q\n", pkg)
+// replaceToolDirectives updates the bootstrap module to vendor the selected
+// scripts while keeping unrelated tools and requiring a Go version that
+// supports tool directives.
+func replaceToolDirectives(dir string, packages []string) error {
+	var mod struct {
+		Go   string
+		Tool []struct{ Path string }
 	}
-	tools.WriteString(")\n")
-	return writeGeneratedFile(filepath.Join(dir, "tools.go"), []byte(tools.String()), 0o644)
+	if err := runGoDecodeJSON(dir, &mod, "mod", "edit", "-json"); err != nil {
+		return err
+	}
+
+	supported := false
+	if mod.Go != "" {
+		var err error
+		supported, err = meetsGoMinimum(mod.Go)
+		if err != nil {
+			return fmt.Errorf("go directive: %w", err)
+		}
+	}
+	args := []string{"mod", "edit"}
+	if !supported {
+		args = append(args, "-go="+minGoVersion)
+	}
+	for _, tool := range mod.Tool {
+		if _, _, ok := scriptPackage(tool.Path); ok {
+			args = append(args, "-droptool="+tool.Path)
+		}
+	}
+	for _, pkg := range packages {
+		args = append(args, "-tool="+pkg)
+	}
+	return runGo(dir, os.Stdout, args...)
+}
+
+func checkGoToolchain(dir string) error {
+	var out strings.Builder
+	if err := runGo(dir, &out, "env", "GOVERSION"); err != nil {
+		return err
+	}
+	v := strings.TrimSpace(out.String())
+	release := strings.TrimPrefix(strings.TrimPrefix(v, "devel "), "go")
+	supported, err := meetsGoMinimum(release)
+	if err != nil {
+		return fmt.Errorf("go env GOVERSION reported %q: %w", v, err)
+	}
+	if !supported {
+		return fmt.Errorf("%w (found %s)", errOldGo, v)
+	}
+	return nil
+}
+
+// meetsGoMinimum reports whether v meets the minimum Go version for tool
+// directives. It parses the version directly because the root module supports
+// Go 1.18 and go/version was only added in Go 1.22.
+func meetsGoMinimum(v string) (bool, error) {
+	var major, minor, patch int
+	n, err := fmt.Sscanf(v, "%d.%d.%d", &major, &minor, &patch)
+	if n < 2 {
+		return false, fmt.Errorf("invalid Go version %q: %w", v, err)
+	}
+	// At the minimum minor version, require a release like 1.24.0, not 1.24 or 1.24rc1.
+	return major > 1 || major == 1 && (minor > minGoMinor || minor == minGoMinor && n == 3), nil
 }
 
 func regularFileExists(file string) (bool, error) {
@@ -202,27 +275,32 @@ func writeGeneratedFile(file string, contents []byte, mode os.FileMode) error {
 	return os.WriteFile(file, contents, mode)
 }
 
+func scriptPackage(pkg string) (name, ext string, ok bool) {
+	if !strings.HasPrefix(pkg, goDLModule+"/") || path.Clean(pkg) != pkg {
+		return "", "", false
+	}
+	parts := strings.Split(strings.TrimPrefix(pkg, goDLModule+"/"), "/")
+	if len(parts) != 3 ||
+		(parts[0] != "latest" && parts[0] != "static") ||
+		(parts[2] != "sh" && parts[2] != "ps1") {
+
+		return "", "", false
+	}
+	return parts[1] + "." + parts[2], parts[2], true
+}
+
 func writeLaunchers(dir string, packages []string) ([]string, error) {
 	var launchers []string
 	for _, pkg := range packages {
-		if !strings.HasPrefix(pkg, goDLModule+"/") {
+		name, ext, ok := scriptPackage(pkg)
+		if !ok {
 			continue
 		}
-		parts := strings.Split(strings.TrimPrefix(pkg, goDLModule+"/"), "/")
-		if len(parts) != 3 || (parts[0] != "latest" && parts[0] != "static") {
-			continue
-		}
-		ext := parts[2]
 		mode := os.FileMode(0o644)
-		switch ext {
-		case "sh":
+		if ext == "sh" {
 			mode = 0o755
-		case "ps1":
-		default:
-			continue
 		}
 
-		name := parts[1] + "." + ext
 		vendoredPath := path.Join("vendor", pkg, name)
 		if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(vendoredPath))); err != nil {
 			return nil, fmt.Errorf("cannot create launcher %s: %w", name, err)
@@ -245,7 +323,7 @@ func writeLaunchers(dir string, packages []string) ([]string, error) {
 // launchers includes every generated launcher; shellLaunchers is the subset
 // to mark executable in the Git index.
 func stageBootstrapFiles(dir string, launchers, shellLaunchers []string) error {
-	files := append([]string{".gitattributes", "go.mod", "tools.go"}, launchers...)
+	files := append([]string{".gitattributes", "go.mod"}, launchers...)
 	for _, name := range []string{"go.sum", "vendor"} {
 		_, err := os.Stat(filepath.Join(dir, name))
 		if err == nil {
@@ -305,18 +383,45 @@ directory where you ran setup:
 }
 
 func bootstrapModulePath(dir string) (string, error) {
-	var out strings.Builder
-	if err := runGo(dir, &out, "list", "-mod=readonly", "-m", "-f", "{{.GoMod}}"); err != nil {
+	var mod struct {
+		Path  string
+		Dir   string
+		GoMod string
+	}
+	if err := runGoDecodeJSON(dir, &mod, "list", "-mod=readonly", "-m", "-json"); err != nil {
 		return "", err
 	}
-	if strings.TrimSpace(out.String()) == "" {
+	if mod.GoMod == "" {
 		return "example.com/bootstrap", nil
 	}
-	out.Reset()
-	if err := runGo(dir, &out, "list", "-mod=readonly", "-find", "-tags=tools", "."); err != nil {
+	target, err := filepath.Abs(dir)
+	if err != nil {
 		return "", err
 	}
-	return strings.TrimSpace(out.String()), nil
+	target, err = filepath.EvalSymlinks(target)
+	if err != nil {
+		return "", err
+	}
+	root, err := filepath.EvalSymlinks(mod.Dir)
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(root, target)
+	if err != nil {
+		return "", err
+	}
+	return path.Join(mod.Path, filepath.ToSlash(rel)), nil
+}
+
+func runGoDecodeJSON(dir string, value interface{}, args ...string) error {
+	var out bytes.Buffer
+	if err := runGo(dir, &out, args...); err != nil {
+		return err
+	}
+	if err := json.Unmarshal(out.Bytes(), value); err != nil {
+		return fmt.Errorf("decode go %s output: %w", strings.Join(args, " "), err)
+	}
+	return nil
 }
 
 func runGo(dir string, stdout io.Writer, args ...string) error {
