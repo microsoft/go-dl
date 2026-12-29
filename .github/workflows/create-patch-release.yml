@@ -1,0 +1,55 @@
+# Copyright (c) Microsoft Corporation.
+# Use of this source code is governed by a BSD-style
+# license that can be found in the LICENSE file.
+
+name: Create patch release
+
+# Each run releases the commit that triggered it if it descends from the highest
+# stable release tag and does not already have a stable release.
+# Publish the first stable release manually. The workflow then increments the
+# patch number of the highest published stable version.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'go.mod'
+      - 'latest/**'
+      - 'static/**'
+      - 'cmd/**'
+      - 'internal/**'
+      # The generator is a separate module. Changes to its generated wrappers
+      # still trigger a release through latest/ or static/.
+      - '!internal/gen/**'
+
+permissions:
+  contents: write
+
+concurrency:
+  # Run releases one at a time so each run sees the previous release before
+  # choosing the next patch tag. Otherwise, two runs could choose the same tag.
+  # To avoid a backlog during bursts of pushes, GitHub cancels any older run
+  # still waiting in this group when a new run is queued. The run in progress
+  # continues.
+  group: create-patch-release
+  cancel-in-progress: false
+
+jobs:
+  create:
+    if: github.event.deleted == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          # The command checks the release tags and their ancestry.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-go
+
+      - name: Create next patch release
+        working-directory: internal/gen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: go run ./cmd/create-patch-release
