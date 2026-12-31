@@ -13,8 +13,10 @@
 //
 // A maintainer must publish the first stable release manually. Subsequent
 // releases bump the highest published stable vMAJOR.MINOR.PATCH version and
-// generate notes against that version. A commit is skipped if it already has a
-// stable release or does not descend from the highest published stable tag.
+// generate notes against that version. An existing patch tag is reused only
+// if it points directly to the checked-out commit; otherwise the command tries
+// the next patch number. A commit is skipped if it already has a stable release
+// or does not descend from the highest published stable tag.
 package main
 
 import (
@@ -120,10 +122,22 @@ func createPatchRelease(ctx context.Context, client *github.Client, owner, repo,
 	if err != nil {
 		return fmt.Errorf("parse patch version in %s: %w", latestTag, err)
 	}
-	if patch == math.MaxUint64 {
-		return fmt.Errorf("patch version in %s cannot be incremented", latestTag)
+	var nextTag string
+	for {
+		if patch == math.MaxUint64 {
+			return fmt.Errorf("no higher patch number is available after %s", latestTag)
+		}
+		patch++
+		nextTag = latestTag[:dot+1] + strconv.FormatUint(patch, 10)
+		reserved, err := reserveTag(ctx, client, owner, repo, nextTag, commit)
+		if err != nil {
+			return err
+		}
+		if reserved {
+			break
+		}
+		log.Printf("Skipping tag %s: it already exists and does not point directly to %s.", nextTag, commit)
 	}
-	nextTag := latestTag[:dot+1] + strconv.FormatUint(patch+1, 10)
 
 	// Generate notes separately to specify the previous version explicitly;
 	// the create-release endpoint does not accept a previous tag.
@@ -134,9 +148,6 @@ func createPatchRelease(ctx context.Context, client *github.Client, owner, repo,
 	})
 	if err != nil {
 		return fmt.Errorf("generate release notes for %s: %w", nextTag, err)
-	}
-	if err := reserveTag(ctx, client, owner, repo, nextTag, commit); err != nil {
-		return err
 	}
 	log.Printf("Creating release %s for %s (previous release: %s).", nextTag, commit, latestTag)
 	release, _, err := client.Repositories.CreateRelease(ctx, owner, repo, github.CreateReleaseRequest{
@@ -152,31 +163,32 @@ func createPatchRelease(ctx context.Context, client *github.Client, owner, repo,
 	return nil
 }
 
-// reserveTag creates the ref without overwriting an existing tag. GitHub
-// ignores TargetCommitish when publishing a release for an existing tag.
-func reserveTag(ctx context.Context, client *github.Client, owner, repo, tag, commit string) error {
+// reserveTag creates the ref without overwriting an existing tag. It returns
+// false without error if another commit or an annotated tag occupies the ref.
+// GitHub ignores TargetCommitish when publishing a release for an existing tag.
+func reserveTag(ctx context.Context, client *github.Client, owner, repo, tag, commit string) (bool, error) {
 	refName := "tags/" + tag
 	_, resp, err := client.Git.CreateRef(ctx, owner, repo, github.CreateRef{
 		Ref: "refs/" + refName,
 		SHA: commit,
 	})
 	if err == nil {
-		return nil
+		return true, nil
 	}
 	createErr := fmt.Errorf("reserve tag %s: %w", tag, err)
 	if resp == nil || (resp.StatusCode != http.StatusConflict && resp.StatusCode != http.StatusUnprocessableEntity) {
-		return createErr
+		return false, createErr
 	}
 
 	ref, _, err := client.Git.GetRef(ctx, owner, repo, refName)
 	if err != nil {
-		return errors.Join(createErr, fmt.Errorf("verify existing tag %s: %w", tag, err))
+		return false, errors.Join(createErr, fmt.Errorf("verify existing tag %s: %w", tag, err))
 	}
 	object := ref.GetObject()
 	if object.GetType() != "commit" || object.GetSHA() != commit {
-		return fmt.Errorf("tag %s already exists and does not point directly to %s; resolve the tag conflict before rerunning", tag, commit)
+		return false, nil
 	}
 	// A run may have created the tag but failed to publish the release.
 	log.Printf("Reusing existing tag %s at %s.", tag, commit)
-	return nil
+	return true, nil
 }

@@ -54,6 +54,7 @@ func TestCreatePatchRelease(t *testing.T) {
 		tipTags     []string
 		refStatus   int
 		existingSHA string
+		wantTag     string
 		wantErr     string
 		wantCreates int32
 	}{
@@ -61,13 +62,17 @@ func TestCreatePatchRelease(t *testing.T) {
 		{name: "initial release required", firstPage: ignored, wantErr: "create the initial release manually"},
 		{name: "tip already released", firstPage: stable, tipTags: []string{"v0.1.9"}},
 		{name: "stale run skipped", firstPage: stable + "," + latest, commit: olderCommit},
-		{name: "tag conflict", firstPage: latest, refStatus: http.StatusUnprocessableEntity, existingSHA: olderCommit, wantErr: "tag v0.1.11 already exists"},
+		{name: "skip tag reserved for an earlier commit", firstPage: latest, refStatus: http.StatusUnprocessableEntity, existingSHA: olderCommit, wantTag: "v0.1.12", wantCreates: 1},
 		{name: "retry after reserving tag", firstPage: latest, refStatus: http.StatusConflict, existingSHA: newCommit, wantCreates: 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			commit := newCommit
 			if tt.commit != "" {
 				commit = tt.commit
+			}
+			wantTag := tt.wantTag
+			if wantTag == "" {
+				wantTag = "v0.1.11"
 			}
 			var creates, reserves atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -83,22 +88,22 @@ func TestCreatePatchRelease(t *testing.T) {
 						fmt.Fprintf(w, "[%s]", tt.firstPage)
 					}
 				case "POST " + releasesPath + "/generate-notes":
-					if tt.refStatus == 0 {
-						t.Error("generated release notes for a skipped release")
-					}
 					checkBody(t, r.Body, map[string]string{
-						"tag_name": "v0.1.11", "previous_tag_name": "v0.1.10", "target_commitish": commit,
+						"tag_name": wantTag, "previous_tag_name": "v0.1.10", "target_commitish": commit,
 					})
 					fmt.Fprint(w, `{"body":"Generated notes"}`)
 				case "POST /repos/example/repo/git/refs":
-					reserves.Add(1)
-					checkBody(t, r.Body, map[string]string{"ref": "refs/tags/v0.1.11", "sha": commit})
-					if tt.refStatus == 0 {
-						t.Error("reserved a tag for a skipped release")
+					switch attempt := reserves.Add(1); {
+					case attempt == 1 && tt.refStatus != 0:
+						checkBody(t, r.Body, map[string]string{"ref": "refs/tags/v0.1.11", "sha": commit})
+						w.WriteHeader(tt.refStatus)
+					case attempt == 2 && wantTag == "v0.1.12":
+						checkBody(t, r.Body, map[string]string{"ref": "refs/tags/v0.1.12", "sha": commit})
+						w.WriteHeader(http.StatusCreated)
+					default:
+						t.Errorf("unexpected tag reservation attempt %d", attempt)
 						w.WriteHeader(http.StatusBadRequest)
-						return
 					}
-					w.WriteHeader(tt.refStatus)
 					fmt.Fprint(w, `{}`)
 				case "GET /repos/example/repo/git/ref/tags/v0.1.11":
 					if tt.existingSHA == "" {
@@ -106,11 +111,15 @@ func TestCreatePatchRelease(t *testing.T) {
 					}
 					fmt.Fprintf(w, `{"object":{"type":"commit","sha":%q}}`, tt.existingSHA)
 				case "POST " + releasesPath:
-					if reserves.Load() != 1 {
-						t.Error("published a release without first reserving the tag")
+					wantReserves := int32(1)
+					if wantTag == "v0.1.12" {
+						wantReserves = 2
+					}
+					if got := reserves.Load(); got != wantReserves {
+						t.Errorf("reservation attempts before publishing = %d, want %d", got, wantReserves)
 					}
 					checkBody(t, r.Body, map[string]string{
-						"tag_name": "v0.1.11", "target_commitish": commit, "name": "v0.1.11", "body": "Generated notes",
+						"tag_name": wantTag, "target_commitish": commit, "name": wantTag, "body": "Generated notes",
 					})
 					creates.Add(1)
 					w.WriteHeader(http.StatusCreated)

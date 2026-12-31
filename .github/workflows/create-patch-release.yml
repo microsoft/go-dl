@@ -4,10 +4,14 @@
 
 name: Create patch release
 
-# Each run releases the commit that triggered it if it descends from the highest
-# stable release tag and does not already have a stable release.
-# Publish the first stable release manually. The workflow then increments the
-# patch number of the highest published stable version.
+# Publish patch releases for the root Go module. Publish the first stable
+# release manually to establish the starting version. Later runs increment the
+# patch number of the highest published stable version and skip any candidate
+# tag that already exists but does not point directly to the release commit.
+#
+# The workflow skips commits that do not descend from the highest published
+# stable tag so it cannot release older code under a newer version. It also
+# skips commits that already have a stable release.
 on:
   push:
     branches: [main]
@@ -17,9 +21,16 @@ on:
       - 'static/**'
       - 'cmd/**'
       - 'internal/**'
-      # The generator is a separate module. Changes to its generated wrappers
-      # still trigger a release through latest/ or static/.
+      # Generator-only changes do not affect the root module. Changes to the
+      # generated wrappers still trigger releases through latest/ or static/.
       - '!internal/gen/**'
+  # Allow manual runs to release pending module changes after an automation fix
+  # or to recover from a transient failure without waiting for another push.
+  #
+  # Instead of rerunning a failed release workflow, dispatch a new one. A rerun
+  # uses the original commit and could cancel a pending release for a newer
+  # push, leaving some commits in main unreleased indefinitely.
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -35,14 +46,17 @@ concurrency:
 
 jobs:
   create:
-    if: github.event.deleted == false
+    # workflow_dispatch does not support branch filters, so restrict manual
+    # releases to main here. Also skip pushes that delete the branch.
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event.deleted == false)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
-          # The command checks the release tags and their ancestry.
+          # Fetch tags and full history to check whether this commit is already
+          # released and whether it descends from the highest stable tag.
           fetch-depth: 0
           persist-credentials: false
 
