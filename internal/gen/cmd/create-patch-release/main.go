@@ -74,7 +74,6 @@ func createPatchRelease(ctx context.Context, client *github.Client, owner, repo,
 		return err
 	}
 	var highestTag, previousTag string
-	var stableTags []string
 	// Use tags as the source of truth. Go resolves versions from tags,
 	// including tags with no published release.
 	for tag := range strings.Lines(tags) {
@@ -82,7 +81,6 @@ func createPatchRelease(ctx context.Context, client *github.Client, owner, repo,
 		if !stableVersion(tag) {
 			continue
 		}
-		stableTags = append(stableTags, tag)
 		if semver.Compare(tag, highestTag) > 0 {
 			previousTag, highestTag = highestTag, tag
 		} else if semver.Compare(tag, previousTag) > 0 {
@@ -92,18 +90,25 @@ func createPatchRelease(ctx context.Context, client *github.Client, owner, repo,
 	if highestTag == "" {
 		return errors.New("no stable Git tag found; push the initial stable tag manually")
 	}
-	for _, tag := range stableTags {
-		if semver.Major(tag) == semver.Major(highestTag) {
-			if ok, err := descendsFromTag(ctx, tag, commit); err != nil || !ok {
-				return err
-			}
-		}
-	}
-
 	nextTag := highestTag
 	highestCommit, err := git(ctx, "rev-parse", "refs/tags/"+highestTag+"^{commit}")
 	if err != nil {
 		return err
+	}
+	// A higher tag placed on main by a maintainer supersedes an off-branch tag.
+	if descends, err := isAncestor(ctx, highestCommit, commit); err != nil {
+		return err
+	} else if !descends {
+		// The tagged commit is not an ancestor of the target. If the target is
+		// an ancestor of the tagged commit, this run is stale and can be skipped.
+		// Otherwise, the histories have diverged and a maintainer must intervene.
+		if stale, err := isAncestor(ctx, commit, highestCommit); err != nil {
+			return err
+		} else if stale {
+			log.Printf("Skipping %s: it predates stable tag %s.", commit, highestTag)
+			return nil
+		}
+		return fmt.Errorf("stable tag %s (%s) has diverged from release commit %s; merge the tagged commit into main or publish a higher stable tag on main before dispatching again", highestTag, highestCommit, commit)
 	}
 	if highestCommit == commit {
 		_, resp, err := client.Repositories.GetReleaseByTag(ctx, owner, repo, highestTag)
@@ -172,17 +177,16 @@ func stableVersion(tag string) bool {
 	return (major == "v0" || major == "v1") && semver.Canonical(tag) == tag && semver.Prerelease(tag) == ""
 }
 
-func descendsFromTag(ctx context.Context, tag, commit string) (bool, error) {
-	_, err := git(ctx, "merge-base", "--is-ancestor", "refs/tags/"+tag+"^{commit}", commit)
+func isAncestor(ctx context.Context, ancestor, descendant string) (bool, error) {
+	_, err := git(ctx, "merge-base", "--is-ancestor", ancestor, descendant)
 	if err == nil {
 		return true, nil
 	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
-		log.Printf("Skipping %s: it does not descend from stable tag %s.", commit, tag)
 		return false, nil
 	}
-	return false, fmt.Errorf("check ancestry of %s against %s: %w", commit, tag, err)
+	return false, err
 }
 
 // reserveTag creates the ref without overwriting an existing tag.

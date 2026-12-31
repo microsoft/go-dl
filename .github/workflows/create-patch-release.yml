@@ -12,8 +12,10 @@ name: Create patch release
 # the workflow only publishes the release if it is missing.
 #
 # To avoid releasing older code under a newer version, the workflow skips
-# commits that do not descend from the stable tags in the selected major
-# version.
+# commits that predate the highest stable tag. If the target and the tagged
+# commit have diverged, the workflow fails and reports how to recover.
+#
+# This workflow relies on PR CI before merge rather than waiting for push CI.
 on:
   push:
     branches: [main]

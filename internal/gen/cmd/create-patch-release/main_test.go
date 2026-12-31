@@ -52,6 +52,7 @@ func TestCreatePatchRelease(t *testing.T) {
 	queuedCommit := runGit("rev-parse", "HEAD")
 	runGit("commit", "--allow-empty", "--no-gpg-sign", "-m", "Next release")
 	newCommit := runGit("rev-parse", "HEAD")
+	divergentCommit := runGit("commit-tree", latestCommit+"^{tree}", "-p", latestCommit, "-m", "Release on a divergent branch")
 
 	for _, tt := range []struct {
 		name        string
@@ -71,10 +72,16 @@ func TestCreatePatchRelease(t *testing.T) {
 		{name: "stale run skipped", commit: olderCommit},
 		{name: "bump past a higher annotated tag", localTag: []string{"-m", "Unpublished", "v0.1.12", queuedCommit}, refStatus: http.StatusCreated, wantTag: "v0.1.13", previousTag: "v0.1.12", wantCreates: 1},
 		{name: "skip target older than an unpublished tag", localTag: []string{"-m", "Unpublished", "v0.1.12", newCommit}, commit: queuedCommit},
+		{name: "divergent stable tag fails", localTag: []string{"-m", "Divergent", "v0.1.12", divergentCommit}, wantErr: "merge the tagged commit into main or publish a higher stable tag on main"},
+		{name: "higher tag supersedes divergent tag", localTag: []string{"v0.1.13", queuedCommit}, refStatus: http.StatusCreated, wantTag: "v0.1.14", previousTag: "v0.1.13", wantCreates: 1},
 		{name: "publish missing release for existing tag", localTag: []string{"v0.1.12", newCommit}, lookup: http.StatusNotFound, existingSHA: newCommit, wantTag: "v0.1.12", previousTag: "v0.1.10", wantCreates: 1},
 		{name: "tag created after checkout", refStatus: http.StatusUnprocessableEntity, existingSHA: olderCommit, wantErr: "start a fresh run"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			if tt.name == "higher tag supersedes divergent tag" {
+				runGit("tag", "--no-sign", "v0.1.12", divergentCommit)
+				t.Cleanup(func() { runGit("tag", "-d", "v0.1.12") })
+			}
 			if len(tt.localTag) != 0 {
 				runGit(append([]string{"tag", "--no-sign"}, tt.localTag...)...)
 				t.Cleanup(func() {
