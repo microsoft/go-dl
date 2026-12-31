@@ -1,0 +1,73 @@
+# Copyright (c) Microsoft Corporation.
+# Use of this source code is governed by a BSD-style
+# license that can be found in the LICENSE file.
+
+name: Create patch release
+
+# Publishes patch releases for the root Go module automatically.
+#
+# A dev must manually push the first stable Git tag to establish the starting
+# version. Later runs increment the highest compatible stable tag, whether or
+# not it has a GitHub Release. If that tag already points to the target commit,
+# the workflow only publishes the release if it is missing.
+#
+# To avoid releasing older code under a newer version, the workflow skips
+# commits that predate the highest stable tag. If the target and the tagged
+# commit have diverged, the workflow fails and reports how to recover.
+#
+# This workflow relies on PR CI before merge rather than waiting for push CI.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'go.mod'
+      - 'latest/**'
+      - 'static/**'
+      - 'cmd/**'
+      - 'internal/**'
+      # Generator-only changes do not affect the root module. Changes to the
+      # generated wrappers still trigger releases through latest/ or static/.
+      - '!internal/gen/**'
+  # Allow manual runs to release pending module changes after an automation fix
+  # or to recover from a transient failure without waiting for another push.
+  #
+  # Instead of rerunning a failed release workflow, dispatch a new one. A rerun
+  # uses the original commit and could cancel a pending release for a newer
+  # push, leaving some commits in main unreleased indefinitely.
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  # Run releases one at a time so each run sees the previous release before
+  # choosing the next patch tag. Otherwise, two runs could choose the same tag.
+  # To avoid a backlog during bursts of pushes, GitHub cancels any older run
+  # still waiting in this group when a new run is queued. The run in progress
+  # continues.
+  group: create-patch-release
+  cancel-in-progress: false
+
+jobs:
+  create:
+    # workflow_dispatch does not support branch filters, so restrict manual
+    # releases to main here. Also skip pushes that delete the branch.
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event.deleted == false)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          # Fetch tags and full history to check whether this commit is already
+          # released and whether it descends from the highest stable tag.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-go
+
+      - name: Create next patch release
+        working-directory: internal/gen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: go run ./cmd/create-patch-release
