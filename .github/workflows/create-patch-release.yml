@@ -4,14 +4,16 @@
 
 name: Create patch release
 
-# Publish patch releases for the root Go module. Publish the first stable
-# release manually to establish the starting version. Later runs increment the
-# patch number of the highest published stable version and skip any candidate
-# tag that already exists but does not point directly to the release commit.
+# Publishes patch releases for the root Go module automatically.
 #
-# The workflow skips commits that do not descend from the highest published
-# stable tag so it cannot release older code under a newer version. It also
-# skips commits that already have a stable release.
+# A dev must manually push the first stable Git tag to establish the starting
+# version. Later runs increment the highest compatible stable tag, whether or
+# not it has a GitHub Release. If that tag already points to the target commit,
+# the workflow only publishes the release if it is missing.
+#
+# To avoid releasing older code under a newer version, the workflow skips
+# commits that do not descend from the stable tags in the selected major
+# version.
 on:
   push:
     branches: [main]

@@ -11,12 +11,10 @@
 // GITHUB_REPOSITORY must name the checked-out repository as owner/repo.
 // GH_TOKEN must grant write access to its contents.
 //
-// A maintainer must publish the first stable release manually. Subsequent
-// releases bump the highest published stable vMAJOR.MINOR.PATCH version and
-// generate notes against that version. An existing patch tag is reused only
-// if it points directly to the checked-out commit; otherwise the command tries
-// the next patch number. A commit is skipped if it already has a stable release
-// or does not descend from the highest published stable tag.
+// A maintainer must push the first stable tag manually. The command uses stable
+// Git tags to choose the next patch version and the baseline for release notes.
+// If the highest tag already points to the target, the command publishes its
+// GitHub Release only if it is missing, without creating another tag.
 package main
 
 import (
@@ -28,7 +26,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -60,11 +57,7 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	tags, err := git(ctx, "tag", "--points-at", commit)
-	if err != nil {
-		return err
-	}
-	return createPatchRelease(ctx, client, owner, name, commit, strings.Split(tags, "\n"))
+	return createPatchRelease(ctx, client, owner, name, commit)
 }
 
 func git(ctx context.Context, args ...string) (string, error) {
@@ -75,81 +68,89 @@ func git(ctx context.Context, args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-func createPatchRelease(ctx context.Context, client *github.Client, owner, repo, commit string, tipTags []string) error {
-	var latestTag, tipRelease string
-	if err := githubutil.FetchEachPage(func(opts github.ListOptions) (*github.Response, error) {
-		opts.PerPage = 100
-		releases, resp, err := client.Repositories.ListReleases(ctx, owner, repo, &opts)
-		if err != nil {
-			return resp, err
-		}
-		for _, release := range releases {
-			tag := release.GetTagName()
-			// Canonicalization rejects shorthand versions and build metadata;
-			// check prerelease suffixes even if GitHub marks the release stable.
-			if release.GetDraft() || release.GetPrerelease() || !semver.IsValid(tag) || semver.Canonical(tag) != tag || semver.Prerelease(tag) != "" {
-				continue
-			}
-			if slices.Contains(tipTags, tag) {
-				tipRelease = tag
-			}
-			if semver.Compare(tag, latestTag) > 0 {
-				latestTag = tag
-			}
-		}
-		return resp, nil
-	}); err != nil {
-		return fmt.Errorf("list releases: %w", err)
+func createPatchRelease(ctx context.Context, client *github.Client, owner, repo, commit string) error {
+	tags, err := git(ctx, "tag", "--list")
+	if err != nil {
+		return err
 	}
-	if latestTag == "" {
-		return errors.New("no published stable release found; create the initial release manually")
-	}
-	if tipRelease != "" {
-		log.Printf("Commit %s already has stable release %s.", commit, tipRelease)
-		return nil
-	}
-	if _, err := git(ctx, "merge-base", "--is-ancestor", "refs/tags/"+latestTag, commit); err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
-			log.Printf("Skipping %s: it does not descend from stable release %s.", commit, latestTag)
-			return nil
+	var highestTag, previousTag string
+	var stableTags []string
+	// Use tags as the source of truth. Go resolves versions from tags,
+	// including tags with no published release.
+	for tag := range strings.Lines(tags) {
+		tag = strings.TrimSuffix(tag, "\n")
+		if !stableVersion(tag) {
+			continue
 		}
-		return fmt.Errorf("check ancestry of %s against %s: %w", commit, latestTag, err)
+		stableTags = append(stableTags, tag)
+		if semver.Compare(tag, highestTag) > 0 {
+			previousTag, highestTag = highestTag, tag
+		} else if semver.Compare(tag, previousTag) > 0 {
+			previousTag = tag
+		}
+	}
+	if highestTag == "" {
+		return errors.New("no stable Git tag found; push the initial stable tag manually")
+	}
+	for _, tag := range stableTags {
+		if semver.Major(tag) == semver.Major(highestTag) {
+			if ok, err := descendsFromTag(ctx, tag, commit); err != nil || !ok {
+				return err
+			}
+		}
 	}
 
-	dot := strings.LastIndexByte(latestTag, '.')
-	patch, err := strconv.ParseUint(latestTag[dot+1:], 10, 64)
+	nextTag := highestTag
+	highestCommit, err := git(ctx, "rev-parse", "refs/tags/"+highestTag+"^{commit}")
 	if err != nil {
-		return fmt.Errorf("parse patch version in %s: %w", latestTag, err)
+		return err
 	}
-	var nextTag string
-	for {
-		if patch == math.MaxUint64 {
-			return fmt.Errorf("no higher patch number is available after %s", latestTag)
+	if highestCommit == commit {
+		_, resp, err := client.Repositories.GetReleaseByTag(ctx, owner, repo, highestTag)
+		if err == nil {
+			log.Printf("Tag %s already has a GitHub Release.", highestTag)
+			return nil
 		}
-		patch++
-		nextTag = latestTag[:dot+1] + strconv.FormatUint(patch, 10)
-		reserved, err := reserveTag(ctx, client, owner, repo, nextTag, commit)
+		if resp == nil || resp.StatusCode != http.StatusNotFound {
+			return fmt.Errorf("look up release for %s: %w", highestTag, err)
+		}
+		localRef, err := git(ctx, "rev-parse", "refs/tags/"+highestTag)
 		if err != nil {
 			return err
 		}
-		if reserved {
-			break
+		if err := verifyTag(ctx, client, owner, repo, highestTag, localRef); err != nil {
+			return err
 		}
-		log.Printf("Skipping tag %s: it already exists and does not point directly to %s.", nextTag, commit)
+	} else {
+		previousTag = highestTag
+		dot := strings.LastIndexByte(highestTag, '.')
+		patch, err := strconv.ParseUint(highestTag[dot+1:], 10, 64)
+		if err != nil {
+			return fmt.Errorf("parse patch version in %s: %w", highestTag, err)
+		}
+		if patch == math.MaxUint64 {
+			return fmt.Errorf("no higher patch number is available after %s", highestTag)
+		}
+		nextTag = highestTag[:dot+1] + strconv.FormatUint(patch+1, 10)
+		if err := reserveTag(ctx, client, owner, repo, nextTag, commit); err != nil {
+			return err
+		}
 	}
 
 	// Generate notes separately to specify the previous version explicitly;
 	// the create-release endpoint does not accept a previous tag.
-	notes, _, err := client.Repositories.GenerateReleaseNotes(ctx, owner, repo, github.GenerateNotesRequest{
+	request := github.GenerateNotesRequest{
 		TagName:         nextTag,
 		TargetCommitish: &commit,
-		PreviousTagName: &latestTag,
-	})
+	}
+	if previousTag != "" {
+		request.PreviousTagName = &previousTag
+	}
+	notes, _, err := client.Repositories.GenerateReleaseNotes(ctx, owner, repo, request)
 	if err != nil {
 		return fmt.Errorf("generate release notes for %s: %w", nextTag, err)
 	}
-	log.Printf("Creating release %s for %s (previous release: %s).", nextTag, commit, latestTag)
+	log.Printf("Creating release %s for %s.", nextTag, commit)
 	release, _, err := client.Repositories.CreateRelease(ctx, owner, repo, github.CreateReleaseRequest{
 		TagName:         nextTag,
 		TargetCommitish: &commit,
@@ -163,32 +164,57 @@ func createPatchRelease(ctx context.Context, client *github.Client, owner, repo,
 	return nil
 }
 
-// reserveTag creates the ref without overwriting an existing tag. It returns
-// false without error if another commit or an annotated tag occupies the ref.
+// stableVersion reports whether tag is a canonical stable vMAJOR.MINOR.PATCH
+// version for the root Go module. Its module path has no major-version suffix,
+// so it uses v0 and v1; v2 and later require a suffix such as /v2.
+func stableVersion(tag string) bool {
+	major := semver.Major(tag)
+	return (major == "v0" || major == "v1") && semver.Canonical(tag) == tag && semver.Prerelease(tag) == ""
+}
+
+func descendsFromTag(ctx context.Context, tag, commit string) (bool, error) {
+	_, err := git(ctx, "merge-base", "--is-ancestor", "refs/tags/"+tag+"^{commit}", commit)
+	if err == nil {
+		return true, nil
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+		log.Printf("Skipping %s: it does not descend from stable tag %s.", commit, tag)
+		return false, nil
+	}
+	return false, fmt.Errorf("check ancestry of %s against %s: %w", commit, tag, err)
+}
+
+// reserveTag creates the ref without overwriting an existing tag.
 // GitHub ignores TargetCommitish when publishing a release for an existing tag.
-func reserveTag(ctx context.Context, client *github.Client, owner, repo, tag, commit string) (bool, error) {
+func reserveTag(ctx context.Context, client *github.Client, owner, repo, tag, commit string) error {
 	refName := "tags/" + tag
 	_, resp, err := client.Git.CreateRef(ctx, owner, repo, github.CreateRef{
 		Ref: "refs/" + refName,
 		SHA: commit,
 	})
 	if err == nil {
-		return true, nil
+		return nil
 	}
 	createErr := fmt.Errorf("reserve tag %s: %w", tag, err)
 	if resp == nil || (resp.StatusCode != http.StatusConflict && resp.StatusCode != http.StatusUnprocessableEntity) {
-		return false, createErr
+		return createErr
 	}
 
-	ref, _, err := client.Git.GetRef(ctx, owner, repo, refName)
-	if err != nil {
-		return false, errors.Join(createErr, fmt.Errorf("verify existing tag %s: %w", tag, err))
+	if err := verifyTag(ctx, client, owner, repo, tag, commit); err != nil {
+		return errors.Join(createErr, err)
 	}
-	object := ref.GetObject()
-	if object.GetType() != "commit" || object.GetSHA() != commit {
-		return false, nil
-	}
-	// A run may have created the tag but failed to publish the release.
 	log.Printf("Reusing existing tag %s at %s.", tag, commit)
-	return true, nil
+	return nil
+}
+
+func verifyTag(ctx context.Context, client *github.Client, owner, repo, tag, sha string) error {
+	ref, _, err := client.Git.GetRef(ctx, owner, repo, "tags/"+tag)
+	if err != nil {
+		return fmt.Errorf("verify existing tag %s: %w", tag, err)
+	}
+	if ref.GetObject().GetSHA() != sha {
+		return fmt.Errorf("tag %s does not match expected object %s; start a fresh run to recheck remote tags", tag, sha)
+	}
+	return nil
 }
